@@ -89,3 +89,13 @@ Source: `src\app.py` (UI, Tkinter), `src\core.py` (Scryfall, rendering, PDF), `s
 The fonts in `src\fonts` are licensed under the SIL Open Font License (see the license files there).
 
 Card images come from Scryfall / Wizards of the Coast. Proxies are for personal use (playtesting) only.
+
+## License
+
+Magifier is free software under the [GNU General Public License v3.0](LICENSE): you may use, change and share it,
+and modified versions you distribute must stay open source under the same license.
+Bundled third-party parts keep their own licenses: the fonts in `src\fonts` (SIL Open Font License 1.1) and the
+Python libraries packed into the exe (requests, Pillow, ReportLab, NumPy, sv-ttk, tkinterdnd2 and their
+dependencies; all permissive licenses compatible with the GPL).
+Magic: The Gathering, card images and mana symbols are © Wizards of the Coast; Magifier is unofficial fan content
+and not affiliated with Wizards of the Coast or Scryfall.
