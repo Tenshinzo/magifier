@@ -2647,6 +2647,10 @@ def selftest(out_dir: str):
     """Prüft Scryfall-Abruf, Deck-Import und PDF-Export ohne Oberfläche (für die Build-Kontrolle)."""
     log = []
     try:
+        os.makedirs(out_dir, exist_ok=True)
+    except OSError:
+        return
+    try:
         card = core.resolve_card("https://scryfall.com/card/khm/9/doomskar")
         es = core.entries_from_card(card)
         log.append(f"ok card {es[0].name} box={es[0].art_box}")
@@ -2671,11 +2675,16 @@ def selftest(out_dir: str):
         log.append(f"ok project file cards={len(back)} art={'ok' if os.path.exists(back[0].custom_art) else 'missing'}")
         n = core.export_pdf(es + [f], os.path.join(out_dir, "selftest.pdf"))
         log.append(f"ok pdf pages={n}")
+        tok = core.make_token("Selftest", ["G"], "Token Creature — Elf", "1", "1", "{T}: Add {G}.")
+        log.append(f"ok token {core.render_card(tok).size}")
         log.append(f"theme={'ok' if sv_ttk else 'missing'} dnd={'ok' if TkinterDnD else 'missing'}")
     except Exception:  # noqa: BLE001
         log.append(traceback.format_exc())
-    with open(os.path.join(out_dir, "selftest.log"), "w", encoding="utf-8") as f:
-        f.write("\n".join(log))
+    try:  # nie ein Fehlerfenster: der Selbsttest läuft ohne Oberfläche
+        with open(os.path.join(out_dir, "selftest.log"), "w", encoding="utf-8") as f:
+            f.write("\n".join(log))
+    except OSError:
+        pass
 
 
 def main():
