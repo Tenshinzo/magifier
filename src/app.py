@@ -1887,7 +1887,7 @@ class App(BaseTk):
             slots: list[list[CardEntry]] = [[] for _ in parsed]
             errors, batch = [], []
             for i, (q, n, s, num, b) in enumerate(parsed):
-                if "://" in n or "scryfall.com" in n or (single and not s):
+                if "://" in n or "scryfall.com" in n or "gatherer.wizards.com" in n.lower() or (single and not s):
                     try:
                         for e in core.entries_from_card(core.resolve_card(n)):
                             e.copies, e.board = q, b
@@ -2349,7 +2349,7 @@ class App(BaseTk):
         ]),
         ("Adding cards", "＋", [
             ("p", "The input field at the top understands several kinds of input:"),
-            ("b", ["A Scryfall card link: exactly this printing (set and number) is used.",
+            ("b", ["A Scryfall or Gatherer card link: exactly this printing (set and number) is used.",
                    "A card name, e.g. “Lightning Bolt”: Scryfall finds a matching printing.",
                    "A deck link from Moxfield, Archidekt, TappedOut, Deckstats or EDHREC (average decks): the "
                    "whole public deck is loaded, including quantities and commander/sideboard sections."]),

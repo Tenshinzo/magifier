@@ -10,7 +10,7 @@ one file, no installation needed.
 
 ## How to use
 
-1. **Add cards:** paste a Scryfall link (e.g. `https://scryfall.com/card/khm/9/doomskar`) and press Enter.
+1. **Add cards:** paste a Scryfall or Gatherer link (e.g. `https://scryfall.com/card/khm/9/doomskar`) and press Enter.
    Card names (`Lightning Bolt`) and `set number` (`lea 232`) work too.
    **Import deck…** loads a public deck from **Moxfield**, **Archidekt**, **TappedOut**, **Deckstats** or an
    **EDHREC** average deck (commander, main deck, sideboard and maybeboard selectable; basic lands optional;

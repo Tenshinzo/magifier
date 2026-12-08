@@ -81,6 +81,9 @@ def resolve_card(query: str) -> dict:
     if not q:
         raise ScryfallError("Empty input")
 
+    if "gatherer.wizards.com" in q.lower():
+        return _resolve_gatherer(q)
+
     if "scryfall.com" in q:
         u = urllib.parse.urlparse(q if "://" in q else "https://" + q)
         parts = [urllib.parse.unquote(p) for p in u.path.split("/") if p]
@@ -104,6 +107,42 @@ def resolve_card(query: str) -> dict:
         except ScryfallError:
             pass
     return _api_get(f"{API}/cards/named", {"fuzzy": q})
+
+
+# Alte Gatherer-Setkürzel, die bei Scryfall anders heißen
+_GATHERER_SETS = {"1e": "lea", "2e": "leb", "2u": "2ed", "3e": "3ed", "4e": "4ed", "5e": "5ed", "6e": "6ed",
+                  "7e": "7ed", "an": "arn", "aq": "atq", "lg": "leg", "dk": "drk", "fe": "fem", "ia": "ice",
+                  "hm": "hml", "al": "all", "mi": "mir", "vi": "vis", "wl": "wth", "te": "tmp", "st": "sth",
+                  "ex": "exo", "uz": "usg", "gu": "ulg", "cg": "uds", "mm": "mmq", "ne": "nem", "pr": "pcy",
+                  "in": "inv", "ps": "pls", "ap": "apc", "od": "ody", "po": "por", "p2": "p02", "pk": "ptk",
+                  "ch": "chr", "ug": "ugl"}
+
+
+def _resolve_gatherer(q: str) -> dict:
+    """Gatherer-Links: neues Format …/SET/en-us/NUMMER/name, altes …Details.aspx?multiverseid=… oder ?name=…"""
+    u = urllib.parse.urlparse(q if "://" in q else "https://" + q)
+    params = {k.lower(): v for k, v in urllib.parse.parse_qsl(u.query)}
+    if params.get("multiverseid", "").isdigit():
+        return _api_get(f"{API}/cards/multiverse/{params['multiverseid']}")
+    if params.get("name"):
+        return _api_get(f"{API}/cards/named", {"fuzzy": params["name"].strip("+[]\" ")})
+    parts = [urllib.parse.unquote(p) for p in u.path.split("/") if p]
+    if len(parts) >= 3 and re.fullmatch(r"[a-z]{2}(-[a-z]{2})?", parts[1].lower()):
+        set_code, lang, number = parts[0].lower(), parts[1].lower()[:2], parts[2]
+        set_code = _GATHERER_SETS.get(set_code, set_code)
+        name = parts[3].replace("-", " ") if len(parts) >= 4 else ""
+        if number not in ("", "0"):
+            for path in ([f"{set_code}/{number}/{lang}"] if lang != "en" else []) + [f"{set_code}/{number}"]:
+                try:
+                    return _api_get(f"{API}/cards/{urllib.parse.quote(path, safe='/')}")
+                except ScryfallError:
+                    pass
+        if name:  # Gatherer-Setkürzel weichen manchmal von Scryfall ab: dann über den Namen
+            try:
+                return _api_get(f"{API}/cards/named", {"fuzzy": name, "set": set_code})
+            except ScryfallError:
+                return _api_get(f"{API}/cards/named", {"fuzzy": name})
+    raise ScryfallError("Gatherer link not recognized. Open the card on gatherer.wizards.com and copy its link.")
 
 
 def card_faces(card: dict) -> list[dict]:
@@ -1230,7 +1269,7 @@ def parse_text_line(line: str) -> tuple[int, str, str | None, str | None] | None
     if not s or s.startswith(("//", "#")) or s.rstrip(":").lower() in {
             "deck", "sideboard", "commander", "maybeboard", "companion", "mainboard"}:
         return None
-    if "://" in s or "scryfall.com" in s:
+    if "://" in s or "scryfall.com" in s or "gatherer.wizards.com" in s.lower():
         return 1, s, None, None
     m = _LINE_RE.match(s)
     if not m:
