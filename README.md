@@ -1,54 +1,55 @@
 # MTG Proxy Builder
 
-Windows-App, um Magic-Karten von Scryfall zu laden, das Artwork durch ein eigenes Bild zu ersetzen
-und alles druckfertig in echter Kartengröße (63 × 88 mm) als PDF zu exportieren.
-
-**Programm:** `dist\MTG Proxy Builder.exe` (eine Datei, keine Installation nötig, kann überallhin kopiert werden).
-
-## Bedienung
-
-1. **Karte hinzufügen:** Scryfall-Link einfügen (z. B. `https://scryfall.com/card/khm/9/doomskar`) und Enter.
-   Geht auch mit Kartennamen (`Lightning Bolt`) oder `set nummer` (`lea 232`).
-   **Deck importieren…** lädt ein öffentliches Deck von **Moxfield** oder **Archidekt** (Commander, Hauptdeck,
-   Sideboard, Maybeboard wählbar; Standardländer optional weglassen). Ein Decklink oben im Eingabefeld öffnet den Dialog direkt.
-   **Liste einfügen…** nimmt eine ganze Deckliste, z. B. `4 Lightning Bolt` oder `1 Sol Ring (C21) 263`.
-   Doppelseitige Karten werden als zwei Einträge angelegt (Vorder- und Rückseite).
-2. **Eigenes Artwork:** Karte wählen, dann Bild **auf die Karte ziehen**, ins Bildfeld klicken, *Bild wählen…* oder **Strg+V**.
-   Das Bildfeld wird automatisch erkannt (blau gestrichelt); die weißen Anfasser ändern seine Größe.
-   **Ziehen** = verschieben (dabei wird das ganze Bild halbtransparent angezeigt), **Mausrad** = zoomen zur Mausposition,
-   **Pfeiltasten** = feinjustieren (mit Umschalt größere Schritte), **Doppelklick** = einpassen.
-   Spiegeln und Drehen sind über die Leiste über der Vorschau möglich.
-   Ist die Karte ein Full-Art-, randloser, Showcase- oder Extended-Art-Druck, wird bei „Nur Bildfeld ersetzen“
-   automatisch ein normaler Druck derselben Karte verwendet, damit das Bildfeld passt.
-   *Full Art mit Kartentext* legt das Bild über die ganze Karte und baut Name, Manakosten, Typzeile, Regeltext,
-   Stärke/Widerstand bzw. Loyalität darüber neu auf (Textflächen dunkel oder hell, Deckkraft einstellbar, optional
-   schwarzer Rand). Die Texte kommen von Scryfall (englischer Oracle-Text).
-   *Komplettes Bild* nutzt das Bild unverändert als ganze Karte (für eigene, fertige Kartendesigns).
-3. **Anzahl** der Kopien je Karte einstellen.
-4. **PDF exportieren:** Papier (A4/Letter/A3), Beschnittzugabe, Abstand und Schnittmarken wählen.
-   Auf A4 passen 3 × 3 Karten.
-
-**Beim Drucken unbedingt „Tatsächliche Größe“ bzw. 100 % wählen**, nicht „An Seite anpassen“.
-
-- *Beschnittzugabe:* verlängert den Kartenrand um x mm rundherum, damit beim Schneiden keine weißen Kanten bleiben.
-  Die Schnittmarken am Seitenrand zeigen die exakte Kartenkante (63 × 88 mm).
-- **Sitzungen:** Alles wird automatisch gespeichert (Kartenliste, Platzierung, eigene Namen, Einstellungen und
-  Kopien der eigenen Bilder) unter `%LOCALAPPDATA%\MTGProxyBuilder\sessions`. Beim Start öffnet sich die letzte Sitzung.
-  *Datei → Sitzungen…* (Strg+O) zeigt alle Sitzungen zum Öffnen, Umbenennen und Löschen; *Neue Sitzung* mit Strg+N.
-  *Als Datei exportieren* erzeugt eine `.mtgproxy`-Datei inklusive Bilder (zum Sichern oder Weitergeben).
-- **Karte umbenennen:** Feld „Eigener Kartenname“ im rechten Bereich. Der neue Name steht in der Titelleiste,
-  der Originalname klein darunter.
-- **Ansicht → Schriftgröße** (Klein bis Sehr groß) für hochauflösende Bildschirme.
-- Jede Karte trägt unten rechts im Rand den Hinweis „PROXY – NOT FOR SALE“ (abschaltbar unter *Ansicht*).
-- Bilder von Scryfall werden in `%LOCALAPPDATA%\MTGProxyBuilder\cache` zwischengespeichert.
+Windows app to load Magic cards from Scryfall, replace the artwork with your own image and export everything
+print-ready at real card size (63 × 88 mm) as a PDF.
 
 ## Download
 
-Die fertige `MTG Proxy Builder.exe` gibt es unter **Releases** (rechts auf der GitHub-Seite). Herunterladen, starten, fertig.
+Get `MTG Proxy Builder.exe` from **Releases** (on the right of the GitHub page). Download, start, done:
+one file, no installation needed.
 
-## Aus dem Quellcode bauen
+## How to use
 
-Voraussetzung: Windows und Python 3.12.
+1. **Add cards:** paste a Scryfall link (e.g. `https://scryfall.com/card/khm/9/doomskar`) and press Enter.
+   Card names (`Lightning Bolt`) and `set number` (`lea 232`) work too.
+   **Import deck…** loads a public deck from **Moxfield** or **Archidekt** (commander, main deck, sideboard and
+   maybeboard selectable; basic lands optional). A deck link in the input field opens the dialog directly.
+   **Paste list…** takes a whole deck list, e.g. `4 Lightning Bolt` or `1 Sol Ring (C21) 263`.
+   Double-faced cards are added as two entries (front and back).
+2. **Your artwork:** select a card, then **drop an image onto the card**, click the image area, use
+   *Choose image…* or press **Ctrl+V**.
+   The image area is detected automatically; drag the white handles to adjust it, *Reset* restores the default.
+   **Drag** = move (the whole image is shown semi-transparently), **mouse wheel** = zoom towards the cursor,
+   **arrow keys** = fine-tune (Shift for bigger steps), **double-click** = fit. Flip and rotate are in the toolbar.
+   If the card is a full-art, borderless, showcase or extended-art printing, “Replace image area only”
+   automatically uses a regular printing of the same card so the image area fits.
+   *Full art with card text* puts the image over the whole card and rebuilds name, mana cost, type line, rules
+   text and power/toughness or loyalty in an ornate frame on top (dark or light text panels, adjustable opacity,
+   optional black border). The texts come from Scryfall (English Oracle text).
+   *Complete image* uses your image unchanged as the whole card (for finished custom card designs).
+3. Set the **number of copies** per card. Reorder cards by **drag & drop** in the list.
+4. **Export PDF:** choose paper (A4/Letter/A3), bleed, spacing, crop marks and optional cut lines over the cards
+   (color and solid/dashed/dotted). A4 fits 3 × 3 cards. *PDF preview* shows the pages before exporting.
+
+**When printing, always choose “Actual size” or 100 %**, not “Fit to page”.
+
+- *Bleed* extends the card border by x mm on all sides so no white edges remain after cutting.
+  The crop marks at the page edge show the exact card edge (63 × 88 mm).
+- **Undo / Redo** (Ctrl+Z / Ctrl+Y) covers image edits, the image area and changes to the card list.
+- **Sessions:** everything is saved automatically (card list, placement, custom names, settings and copies of
+  your images) in `%LOCALAPPDATA%\MTGProxyBuilder\sessions`. The last session opens on start.
+  *File → Sessions…* (Ctrl+O) lists all sessions to open, rename and delete; *New session* with Ctrl+N.
+  *Export as file* creates a `.mtgproxy` file including images (for backups or sharing).
+- **Rename a card:** “Custom card name” field on the right. The new name appears in the title bar,
+  the original name in a small crest below it.
+- **View → Font size** for high-resolution screens.
+- Every card carries the note “PROXY – NOT FOR SALE” in the bottom right border (can be turned off under *View*).
+- **Help → Report a bug…** opens a pre-filled GitHub issue (a free GitHub account is needed).
+- Scryfall images are cached in `%LOCALAPPDATA%\MTGProxyBuilder\cache`.
+
+## Building from source
+
+Requirements: Windows and Python 3.12.
 
 ```powershell
 git clone https://github.com/Tenshinzo/mtg-proxy-builder.git
@@ -58,10 +59,10 @@ py -3.12 -m venv .venv
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Ergebnis: `dist\MTG Proxy Builder.exe`. Test ohne Oberfläche: `"dist\MTG Proxy Builder.exe" --selftest <ordner>`
-schreibt `selftest.log` und `selftest.pdf` in den Ordner. Direkt starten ohne Build: `.\.venv\Scripts\python.exe src\app.py`.
+Result: `dist\MTG Proxy Builder.exe`. Headless test: `"dist\MTG Proxy Builder.exe" --selftest <folder>`
+writes `selftest.log` and `selftest.pdf` to the folder. Run without building: `.\.venv\Scripts\python.exe src\app.py`.
 
-Quellcode: `src\app.py` (Oberfläche, Tkinter), `src\core.py` (Scryfall, Rendering, PDF), `src\frame.py` (Kartenrahmen / Texte).
-Schriften in `src\fonts` stehen unter der SIL Open Font License (siehe Lizenzdateien dort).
+Source: `src\app.py` (UI, Tkinter), `src\core.py` (Scryfall, rendering, PDF), `src\frame.py` (card frame / texts).
+The fonts in `src\fonts` are licensed under the SIL Open Font License (see the license files there).
 
-Kartenbilder stammen von Scryfall / Wizards of the Coast. Proxies nur für den privaten Gebrauch (Playtesting).
+Card images come from Scryfall / Wizards of the Coast. Proxies are for personal use (playtesting) only.

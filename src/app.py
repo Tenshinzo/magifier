@@ -28,7 +28,7 @@ except Exception:  # noqa: BLE001
     TkinterDnD = None
     BaseTk = tk.Tk
 
-IMG_TYPES = [("Bilder", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"), ("Alle Dateien", "*.*")]
+IMG_TYPES = [("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"), ("All files", "*.*")]
 BG = "#1c1c1c"
 STAGE_BG = (24, 24, 27)
 ACCENT = "#57c8ff"
@@ -39,6 +39,9 @@ THUMB_W = 36
 def resource_path(name: str) -> str:
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, name)
+
+
+HANDLE = 7  # half edge length of the resize handles (pixels)
 
 
 class Tooltip:
@@ -159,7 +162,7 @@ class App(BaseTk):
     SV_FONTS = {"SunValleyCaptionFont": 12, "SunValleyBodyFont": 14, "SunValleyBodyStrongFont": 14,
                 "SunValleyBodyLargeFont": 18, "SunValleySubtitleFont": 20, "SunValleyTitleFont": 28,
                 "SunValleyTitleLargeFont": 40, "SunValleyDisplayFont": 68}
-    UI_SCALES = {"Klein": 0.9, "Normal": 1.0, "Groß": 1.15, "Sehr groß": 1.3}
+    UI_SCALES = {"Small": 0.9, "Normal": 1.0, "Large": 1.15, "Very large": 1.3}
 
     def _styles(self):
         from tkinter import font as tkfont
@@ -214,37 +217,37 @@ class App(BaseTk):
     def _build_menu(self):
         m = tk.Menu(self)
         f = tk.Menu(m, tearoff=False)
-        f.add_command(label="Neue Sitzung", command=self.new_project, accelerator="Strg+N")
-        f.add_command(label="Sitzungen…", command=self.sessions_dialog, accelerator="Strg+O")
-        f.add_command(label="Sitzung umbenennen…", command=self.rename_current_session)
+        f.add_command(label="New session", command=self.new_project, accelerator="Ctrl+N")
+        f.add_command(label="Sessions…", command=self.sessions_dialog, accelerator="Ctrl+O")
+        f.add_command(label="Rename session…", command=self.rename_current_session)
         f.add_separator()
-        f.add_command(label="Als Datei exportieren (.mtgproxy)…", command=self.save_project, accelerator="Strg+S")
-        f.add_command(label="Datei öffnen (.mtgproxy)…", command=self.open_project)
+        f.add_command(label="Export as file (.mtgproxy)…", command=self.save_project, accelerator="Ctrl+S")
+        f.add_command(label="Open file (.mtgproxy)…", command=self.open_project)
         f.add_separator()
-        f.add_command(label="Deck importieren (Moxfield / Archidekt)…", command=self.deck_dialog)
-        f.add_command(label="Kartenliste einfügen…", command=self.bulk_dialog)
+        f.add_command(label="Import deck (Moxfield / Archidekt)…", command=self.deck_dialog)
+        f.add_command(label="Paste card list…", command=self.bulk_dialog)
         f.add_separator()
-        f.add_command(label="PDF exportieren…", command=self.export_pdf, accelerator="Strg+P")
+        f.add_command(label="Export PDF…", command=self.export_pdf, accelerator="Ctrl+P")
         f.add_separator()
-        f.add_command(label="Beenden", command=self.destroy)
-        m.add_cascade(label="Datei", menu=f)
+        f.add_command(label="Exit", command=self.destroy)
+        m.add_cascade(label="File", menu=f)
         v = tk.Menu(m, tearoff=False)
         cur = next((k for k, sc in self.UI_SCALES.items() if abs(sc - self.ui_scale) < 1e-3), "Normal")
         self.scale_var = tk.StringVar(value=cur)
         for label, sc in self.UI_SCALES.items():
-            v.add_radiobutton(label=f"Schriftgröße: {label}", variable=self.scale_var, value=label,
+            v.add_radiobutton(label=f"Font size: {label}", variable=self.scale_var, value=label,
                               command=lambda sc=sc: self._apply_scale(sc))
         v.add_separator()
         self.proxy_var = tk.BooleanVar(value=core.PROXY_MARK)
-        v.add_checkbutton(label="Hinweis „PROXY – NOT FOR SALE“ auf den Karten", variable=self.proxy_var,
+        v.add_checkbutton(label="Show “PROXY – NOT FOR SALE” on the cards", variable=self.proxy_var,
                           command=self._proxy_changed)
-        m.add_cascade(label="Ansicht", menu=v)
+        m.add_cascade(label="View", menu=v)
         h = tk.Menu(m, tearoff=False)
-        h.add_command(label="Bedienung", command=self.show_help)
-        h.add_command(label="Fehler melden…", command=self.report_bug)
+        h.add_command(label="User guide", command=self.show_help)
+        h.add_command(label="Report a bug…", command=self.report_bug)
         h.add_separator()
         h.add_command(label=f"Version {core.APP_VERSION}", state="disabled")
-        m.add_cascade(label="Hilfe", menu=h)
+        m.add_cascade(label="Help", menu=h)
         self.config(menu=m)
         self.bind("<Control-o>", lambda e: self.sessions_dialog())
         self.bind("<Control-n>", lambda e: self.new_project())
@@ -267,20 +270,20 @@ class App(BaseTk):
         tbox = ttk.Frame(head)
         tbox.pack(side="left")
         ttk.Label(tbox, text="MTG Proxy Builder", style="Title.TLabel").pack(anchor="w")
-        ttk.Label(tbox, text="Scryfall-Karten · eigenes Artwork · druckfertiges PDF in 63 × 88 mm",
+        ttk.Label(tbox, text="Scryfall cards · your own artwork · print-ready PDF at 63 × 88 mm",
                   style="Sub.TLabel").pack(anchor="w")
 
         imp = ttk.Frame(head)
         imp.pack(side="right", fill="x", expand=True, padx=(40, 0))
-        ttk.Button(imp, text="Liste einfügen…", command=self.bulk_dialog).pack(side="right")
-        ttk.Button(imp, text="Deck importieren…", command=self.deck_dialog).pack(side="right", padx=6)
-        ttk.Button(imp, text="Hinzufügen", style="Accent.TButton",
+        ttk.Button(imp, text="Paste list…", command=self.bulk_dialog).pack(side="right")
+        ttk.Button(imp, text="Import deck…", command=self.deck_dialog).pack(side="right", padx=6)
+        ttk.Button(imp, text="Add", style="Accent.TButton",
                    command=self._add_from_entry).pack(side="right", padx=(6, 0))
         self.query = tk.StringVar()
         self.q_entry = ttk.Entry(imp, textvariable=self.query, font=self.F["bodybig"])
         self.q_entry.pack(side="right", fill="x", expand=True, ipady=3)
         self.q_entry.bind("<Return>", lambda e: self._add_from_entry())
-        self._placeholder(self.q_entry, self.query, "Scryfall-Link, Moxfield/Archidekt-Deck oder Kartenname …")
+        self._placeholder(self.q_entry, self.query, "Scryfall link, Moxfield/Archidekt deck or card name …")
 
         # ---- Hauptbereich
         body = ttk.Frame(root)
@@ -291,7 +294,7 @@ class App(BaseTk):
         left.pack(side="left", fill="y")
         lh = ttk.Frame(left)
         lh.pack(fill="x")
-        ttk.Label(lh, text="Karten", style="Section.TLabel").pack(side="left")
+        ttk.Label(lh, text="Cards", style="Section.TLabel").pack(side="left")
         self.count_lbl = ttk.Label(lh, text="", style="Muted.TLabel")
         self.count_lbl.pack(side="right")
 
@@ -300,7 +303,7 @@ class App(BaseTk):
         self.tree = ttk.Treeview(tf, columns=("set", "qty"), show="tree headings", selectmode="browse")
         self.tree.heading("#0", text="Name", anchor="w")
         self.tree.heading("set", text="Set", anchor="w")
-        self.tree.heading("qty", text="Anz.", anchor="center")
+        self.tree.heading("qty", text="Qty", anchor="center")
         self.tree.column("#0", width=int(250 * self.f * self.ui_scale), stretch=True)
         self.tree.column("set", width=int(66 * self.f * self.ui_scale), stretch=False)
         self.tree.column("qty", width=int(44 * self.f * self.ui_scale), stretch=False, anchor="center")
@@ -310,6 +313,10 @@ class App(BaseTk):
         sb.pack(side="left", fill="y")
         self.tree.bind("<<TreeviewSelect>>", self._on_select)
         self.tree.bind("<Delete>", lambda e: self.remove_card())
+        # Reihenfolge per Drag & Drop
+        self.tree.bind("<ButtonPress-1>", self._row_press, add="+")
+        self.tree.bind("<B1-Motion>", self._row_drag, add="+")
+        self.tree.bind("<ButtonRelease-1>", self._row_drop, add="+")
         self.tree.bind("<plus>", lambda e: self.change_copies(1))
         self.tree.bind("<minus>", lambda e: self.change_copies(-1))
 
@@ -317,9 +324,9 @@ class App(BaseTk):
         lb.pack(fill="x")
         ttk.Button(lb, text="▲", width=3, command=lambda: self.move(-1)).pack(side="left")
         ttk.Button(lb, text="▼", width=3, command=lambda: self.move(1)).pack(side="left", padx=4)
-        ttk.Button(lb, text="Duplizieren", command=self.duplicate).pack(side="left")
-        ttk.Button(lb, text="Entfernen", command=self.remove_card).pack(side="left", padx=4)
-        ttk.Button(lb, text="Alle", command=self.clear_all).pack(side="right")
+        ttk.Button(lb, text="Duplicate", command=self.duplicate).pack(side="left")
+        ttk.Button(lb, text="Remove", command=self.remove_card).pack(side="left", padx=4)
+        ttk.Button(lb, text="All", command=self.clear_all).pack(side="right")
 
         # Rechts: Inspektor
         right = self._card(body, padding=14)
@@ -338,15 +345,15 @@ class App(BaseTk):
         self.preview = tk.BooleanVar(value=False)
         seg = ttk.Frame(tbar)
         seg.pack(side="left", padx=(0, 16))
-        b1 = ttk.Radiobutton(seg, text="✎  Bearbeiten", value=0, variable=self.preview,
+        b1 = ttk.Radiobutton(seg, text="✎  Edit", value=0, variable=self.preview,
                              style="Toolbutton", command=self._preview_toggled)
         b1.pack(side="left")
-        b2 = ttk.Radiobutton(seg, text="▤  PDF-Vorschau", value=1, variable=self.preview,
+        b2 = ttk.Radiobutton(seg, text="▤  PDF preview", value=1, variable=self.preview,
                              style="Toolbutton", command=self._preview_toggled)
         b2.pack(side="left", padx=(2, 0))
-        Tooltip(b1, "Artwork der gewählten Karte platzieren und bearbeiten.")
-        Tooltip(b2, "Zeigt die Seiten so, wie sie im PDF landen: Papierformat, Beschnitt, Abstand, "
-                    "Schnittmarken und Schnittlinien. Klick auf eine Karte öffnet sie zum Bearbeiten.")
+        Tooltip(b1, "Place and edit the artwork of the selected card.")
+        Tooltip(b2, "Shows the pages exactly as they will appear in the PDF: paper size, bleed, spacing, "
+                    "crop marks and cut lines. Click a card to edit it.")
         self.pv_page = 0
         self.pv_bar = ttk.Frame(tbar)
         ttk.Button(self.pv_bar, text="◀", width=3, command=lambda: self._pv_turn(-1)).pack(side="left")
@@ -355,15 +362,15 @@ class App(BaseTk):
         ttk.Button(self.pv_bar, text="▶", width=3, command=lambda: self._pv_turn(1)).pack(side="left")
         tb = self.edit_bar = ttk.Frame(tbar)
         tb.pack(side="left", fill="x", expand=True)
-        self.w_fit = ttk.Button(tb, text="⤢  Einpassen", command=self.reset_art_pos)
+        self.w_fit = ttk.Button(tb, text="⤢  Fit", command=self.reset_art_pos)
         self.w_fit.pack(side="left")
-        self.w_flip = ttk.Button(tb, text="⇋  Spiegeln", command=self.flip_art)
+        self.w_flip = ttk.Button(tb, text="⇋  Flip", command=self.flip_art)
         self.w_flip.pack(side="left", padx=6)
-        self.w_rot = ttk.Button(tb, text="⟳  Drehen", command=self.rotate_art)
+        self.w_rot = ttk.Button(tb, text="⟳  Rotate", command=self.rotate_art)
         self.w_rot.pack(side="left")
-        self.w_undo = ttk.Button(tb, text="↶  Rückgängig", command=self.undo)
+        self.w_undo = ttk.Button(tb, text="↶  Undo", command=self.undo)
         self.w_undo.pack(side="left", padx=(16, 0))
-        self.w_redo = ttk.Button(tb, text="↷  Wiederholen", command=self.redo)
+        self.w_redo = ttk.Button(tb, text="↷  Redo", command=self.redo)
         self.w_redo.pack(side="left", padx=6)
         self.zoom_lbl = ttk.Label(tb, text="", style="Big.TLabel")
         self.zoom_lbl.pack(side="right")
@@ -393,7 +400,7 @@ class App(BaseTk):
         # ---- Exportleiste
         foot = self._card(root, padding=(14, 10))
         foot.pack(fill="x")
-        ttk.Label(foot, text="PDF-Export", style="Section.TLabel").pack(side="left", padx=(0, 16))
+        ttk.Label(foot, text="PDF export", style="Section.TLabel").pack(side="left", padx=(0, 16))
 
         def field(label, widget, tip):
             fr = ttk.Frame(foot)
@@ -428,62 +435,62 @@ class App(BaseTk):
                 return sp
             return mk
 
-        field("Papier", page_w, "Papierformat des PDFs. Auf A4 passen 3 × 3 Karten, auf A3 deutlich mehr.")
-        field("Beschnitt (mm)", spin(self.bleed, 5),
-              "Verlängert jede Karte rundum um diesen Wert (der Kartenrand wird nach außen fortgesetzt). "
-              "So bleiben beim Schneiden keine weißen Blitzer, wenn man minimal danebenschneidet. "
-              "Empfohlen: 1 mm. Die Schnittkante liegt trotzdem exakt bei 63 × 88 mm.")
-        field("Abstand (mm)", spin(self.gap, 10),
-              "Freiraum zwischen den Karten. 0 mm = Karten liegen direkt aneinander (ein Schnitt trennt zwei "
-              "Karten). Mit Abstand braucht man pro Karte zwei Schnitte, hat aber mehr Spielraum.")
+        field("Paper", page_w, "Paper size of the PDF. A4 fits 3 × 3 cards, A3 considerably more.")
+        field("Bleed (mm)", spin(self.bleed, 5),
+              "Extends every card by this amount on all sides (the card border is continued outwards). "
+              "That way no white slivers remain if you cut slightly off. "
+              "Recommended: 1 mm. The cut edge is still exactly 63 × 88 mm.")
+        field("Spacing (mm)", spin(self.gap, 10),
+              "Gap between the cards. 0 mm = cards touch each other (one cut separates two "
+              "cards). With spacing you need two cuts per card but have more tolerance.")
         opt = ttk.Frame(foot)
         opt.pack(side="left")
-        w = ttk.Checkbutton(opt, text="Schnittmarken", variable=self.cutmarks, command=self._export_opts_changed)
+        w = ttk.Checkbutton(opt, text="Crop marks", variable=self.cutmarks, command=self._export_opts_changed)
         w.pack(anchor="w")
-        Tooltip(w, "Kurze schwarze Linien am Seitenrand, die zeigen, wo geschnitten wird. "
-                   "Sie liegen außerhalb der Karten und sind auch nach dem Schneiden nicht zu sehen.")
-        w = ttk.Checkbutton(opt, text="Verlustfrei", variable=self.lossless)
+        Tooltip(w, "Short black lines at the page edge that show where to cut. "
+                   "They are outside the cards and are not visible after cutting.")
+        w = ttk.Checkbutton(opt, text="Lossless", variable=self.lossless)
         w.pack(anchor="w")
-        Tooltip(w, "Speichert die Kartenbilder als PNG statt als JPEG (Qualität 95). Minimal schärfer, "
-                   "die PDF-Datei wird aber um ein Vielfaches größer. Für normales Drucken nicht nötig.")
+        Tooltip(w, "Stores the card images as PNG instead of JPEG (quality 95). Slightly sharper, "
+                   "but the PDF file becomes many times larger. Not needed for normal printing.")
         opt2 = ttk.Frame(foot)
         opt2.pack(side="left", padx=(16, 0))
-        w = ttk.Checkbutton(opt2, text="Schnittlinien über Karten", variable=self.cutlines,
+        w = ttk.Checkbutton(opt2, text="Cut lines over cards", variable=self.cutlines,
                             command=self._export_opts_changed)
         w.pack(anchor="w")
-        Tooltip(w, "Zieht die Schnittlinien quer über die ganze Seite, also auch über die Bilder. "
-                   "Hilfreich beim Schneiden mit Schere oder Lineal. Farbe und Linienart sind wählbar.")
+        Tooltip(w, "Draws the cut lines across the whole page, including over the images. "
+                   "Helpful when cutting with scissors or a ruler. Color and line style can be chosen.")
         row = ttk.Frame(opt2)
         row.pack(anchor="w", pady=(2, 0))
         self.w_cutcolor = tk.Label(row, text="", width=3, bg=self.cutcolor.get(), relief="solid", bd=1,
                                    cursor="hand2")
         self.w_cutcolor.pack(side="left", padx=(2, 6), ipady=1)
         self.w_cutcolor.bind("<Button-1>", lambda e: self._pick_cut_color())
-        Tooltip(self.w_cutcolor, "Farbe der Schnittlinien über den Karten (klicken zum Ändern). "
-                                 "Weiß oder Grau fällt auf dunklen Bildern auf und stört am wenigsten.")
+        Tooltip(self.w_cutcolor, "Color of the cut lines over the cards (click to change). "
+                                 "White or grey stands out on dark images and is the least distracting.")
         self.w_cutstyle = ttk.Combobox(row, values=list(core.CUT_STYLES.values()), width=11, state="readonly")
         self.w_cutstyle.set(core.CUT_STYLES[self.cutstyle.get()])
         self.w_cutstyle.pack(side="left")
         self.w_cutstyle.bind("<<ComboboxSelected>>", lambda e: self._cutstyle_changed())
-        Tooltip(self.w_cutstyle, "Linienart der Schnittlinien: durchgehend, gestrichelt oder punktiert.")
+        Tooltip(self.w_cutstyle, "Line style of the cut lines: solid, dashed or dotted.")
 
-        w = ttk.Button(foot, text="PDF exportieren", style="Accent.TButton", command=self.export_pdf)
+        w = ttk.Button(foot, text="Export PDF", style="Accent.TButton", command=self.export_pdf)
         w.pack(side="right", ipadx=10, ipady=4)
-        Tooltip(w, "Erzeugt das druckfertige PDF (Strg+P). Beim Drucken unbedingt „Tatsächliche Größe“ "
-                   "bzw. 100 % wählen.")
+        Tooltip(w, "Creates the print-ready PDF (Ctrl+P). When printing, always choose “Actual size” "
+                   "or 100 %.")
         self.layout_lbl = ttk.Label(foot, text="", style="Muted.TLabel", justify="right")
         self.layout_lbl.pack(side="right", padx=16)
-        Tooltip(self.layout_lbl, "So viele Karten passen mit den aktuellen Einstellungen auf eine Seite.")
+        Tooltip(self.layout_lbl, "This many cards fit on one page with the current settings.")
 
         # ---- Statusleiste
         sbar = ttk.Frame(root)
         sbar.pack(fill="x", pady=(6, 0))
-        self.status = ttk.Label(sbar, text="Bereit.", style="Muted.TLabel")
+        self.status = ttk.Label(sbar, text="Ready.", style="Muted.TLabel")
         self.status.pack(side="left")
         self.progress = ttk.Progressbar(sbar, mode="indeterminate", length=int(220 * self.f))
 
     def _build_inspector(self, p):
-        self.i_name = ttk.Label(p, text="Keine Karte gewählt", style="CardName.TLabel",
+        self.i_name = ttk.Label(p, text="No card selected", style="CardName.TLabel",
                                 wraplength=int(270 * self.f * self.ui_scale), justify="left")
         self.i_name.pack(anchor="w")
         self.i_sub = ttk.Label(p, text="", style="Muted.TLabel")
@@ -492,7 +499,7 @@ class App(BaseTk):
         self.i_link.pack(anchor="w")
         self.i_link.bind("<Button-1>", lambda e: self.cur and self.cur.scryfall_uri and
                          webbrowser.open(self.cur.scryfall_uri))
-        self.rename_hint = ttk.Label(p, text="Eigener Kartenname (Original steht klein darunter)",
+        self.rename_hint = ttk.Label(p, text="Custom card name (the original is shown small below)",
                                      style="Muted.TLabel", wraplength=int(270 * self.f * self.ui_scale))
         self.rename_hint.pack(anchor="w", pady=(10, 2))
         self.rename_var = tk.StringVar()
@@ -501,26 +508,26 @@ class App(BaseTk):
         self.rename_var.trace_add("write", lambda *_: self._rename_changed())
 
         ttk.Separator(p).pack(fill="x", pady=12)
-        ttk.Label(p, text="Eigenes Artwork", style="Section.TLabel").pack(anchor="w")
-        self.w_art_btn = ttk.Button(p, text="Bild wählen…", style="Accent.TButton", command=self.choose_art)
+        ttk.Label(p, text="Your artwork", style="Section.TLabel").pack(anchor="w")
+        self.w_art_btn = ttk.Button(p, text="Choose image…", style="Accent.TButton", command=self.choose_art)
         self.w_art_btn.pack(fill="x", pady=(8, 4))
         row = ttk.Frame(p)
         row.pack(fill="x")
-        self.w_paste = ttk.Button(row, text="Einfügen (Strg+V)", command=self._paste)
+        self.w_paste = ttk.Button(row, text="Paste (Ctrl+V)", command=self._paste)
         self.w_paste.pack(side="left", fill="x", expand=True)
-        self.w_art_rm = ttk.Button(row, text="Entfernen", command=self.remove_art)
+        self.w_art_rm = ttk.Button(row, text="Remove", command=self.remove_art)
         self.w_art_rm.pack(side="left", padx=(4, 0))
         self.art_lbl = ttk.Label(p, text="", style="Muted.TLabel", wraplength=int(270 * self.f * self.ui_scale))
         self.art_lbl.pack(anchor="w", pady=(6, 8))
 
         self.mode = tk.StringVar(value="box")
-        self.w_mode1 = ttk.Radiobutton(p, text="Nur Bildfeld ersetzen", value="box",
+        self.w_mode1 = ttk.Radiobutton(p, text="Replace image area only", value="box",
                                        variable=self.mode, command=self._mode_changed)
         self.w_mode1.pack(anchor="w")
-        self.w_mode2 = ttk.Radiobutton(p, text="Full Art mit Kartentext", value="frame",
+        self.w_mode2 = ttk.Radiobutton(p, text="Full art with card text", value="frame",
                                        variable=self.mode, command=self._mode_changed)
         self.w_mode2.pack(anchor="w", pady=(2, 0))
-        self.w_mode3 = ttk.Radiobutton(p, text="Komplettes Bild (eigenes Kartendesign)", value="full",
+        self.w_mode3 = ttk.Radiobutton(p, text="Complete image (custom card design)", value="full",
                                        variable=self.mode, command=self._mode_changed)
         self.w_mode3.pack(anchor="w", pady=(2, 0))
 
@@ -531,19 +538,19 @@ class App(BaseTk):
         self.frame_style = tk.StringVar(value="dark")
         fo1 = ttk.Frame(self.frame_opts)
         fo1.pack(fill="x", pady=(8, 0))
-        ttk.Label(fo1, text="Textflächen", style="Muted.TLabel").pack(side="left")
-        ttk.Radiobutton(fo1, text="Dunkel", value="dark", variable=self.frame_style,
+        ttk.Label(fo1, text="Text panels", style="Muted.TLabel").pack(side="left")
+        ttk.Radiobutton(fo1, text="Dark", value="dark", variable=self.frame_style,
                         command=self._frame_changed).pack(side="left", padx=(10, 0))
-        ttk.Radiobutton(fo1, text="Hell", value="light", variable=self.frame_style,
+        ttk.Radiobutton(fo1, text="Light", value="light", variable=self.frame_style,
                         command=self._frame_changed).pack(side="left", padx=(8, 0))
         fo2 = ttk.Frame(self.frame_opts)
         fo2.pack(fill="x", pady=(6, 0))
-        ttk.Label(fo2, text="Deckkraft", style="Muted.TLabel").pack(side="left")
+        ttk.Label(fo2, text="Opacity", style="Muted.TLabel").pack(side="left")
         self.plate_alpha = tk.DoubleVar(value=170)
         ttk.Scale(fo2, from_=40, to=255, variable=self.plate_alpha,
                   command=lambda v: self._frame_changed(delay=150)).pack(side="left", fill="x", expand=True, padx=8)
         self.border = tk.BooleanVar(value=True)
-        ttk.Checkbutton(self.frame_opts, text="Schwarzer Rand", variable=self.border,
+        ttk.Checkbutton(self.frame_opts, text="Black border", variable=self.border,
                         command=self._frame_changed).pack(anchor="w", pady=(6, 0))
 
         zf = ttk.Frame(p)
@@ -554,7 +561,17 @@ class App(BaseTk):
         self.w_zoom.pack(side="left", fill="x", expand=True, padx=8)
 
         ttk.Separator(p).pack(fill="x", pady=12)
-        ttk.Label(p, text="Anzahl Kopien", style="Section.TLabel").pack(anchor="w")
+        bh = ttk.Frame(p)
+        bh.pack(fill="x")
+        ttk.Label(bh, text="Image area", style="Section.TLabel").pack(side="left")
+        self.w_resetbox = ttk.Button(bh, text="Reset", command=self.reset_box)
+        self.w_resetbox.pack(side="right")
+        Tooltip(self.w_resetbox, "Resets the image area to the automatically detected default for this card.")
+        ttk.Label(p, text="Drag the white handles in the preview to adjust it", style="Muted.TLabel",
+                  wraplength=int(270 * self.f * self.ui_scale)).pack(anchor="w", pady=(2, 0))
+
+        ttk.Separator(p).pack(fill="x", pady=12)
+        ttk.Label(p, text="Copies", style="Section.TLabel").pack(anchor="w")
         cp = ttk.Frame(p)
         cp.pack(anchor="w", pady=(8, 0))
         self.w_minus = ttk.Button(cp, text="−", width=3, command=lambda: self.change_copies(-1))
@@ -607,7 +624,7 @@ class App(BaseTk):
                 self._load_project_path(projects[0])
             elif imgs:
                 if not self.cur:
-                    messagebox.showinfo("Artwork", "Wähle zuerst links eine Karte aus.")
+                    messagebox.showinfo("Artwork", "Select a card on the left first.")
                 else:
                     self.set_art(imgs[0])
             return ev.action
@@ -627,7 +644,7 @@ class App(BaseTk):
             clip = None
         if isinstance(clip, Image.Image):
             if not self.cur:
-                messagebox.showinfo("Artwork", "Wähle zuerst links eine Karte aus.")
+                messagebox.showinfo("Artwork", "Select a card on the left first.")
                 return "break"
             d = os.path.join(core.CACHE_DIR, "..", "pasted")
             os.makedirs(d, exist_ok=True)
@@ -641,7 +658,7 @@ class App(BaseTk):
                 self.set_art(clip[0])
             return "break"
         if _ev is None:
-            messagebox.showinfo("Einfügen", "In der Zwischenablage ist kein Bild.")
+            messagebox.showinfo("Paste", "There is no image in the clipboard.")
         return "break"
 
     # ================================================================== Hilfen
@@ -762,16 +779,16 @@ class App(BaseTk):
         cols, rows, *_ = core.layout(self.page.get(), self._f(self.bleed, 1.0), self._f(self.gap, 0.0))
         per = max(1, cols * rows)
         pages = (total + per - 1) // per if total else 0
-        self.count_lbl.config(text=f"{total} Karten · {pages} Seite{'n' if pages != 1 else ''}")
+        self.count_lbl.config(text=f"{total} cards · {pages} page{'s' if pages != 1 else ''}")
         if hasattr(self, "preview") and self.preview.get():
             self._schedule_render(fast=False, delay=60)
 
     def _update_layout_info(self):
         cols, rows, *_ = core.layout(self.page.get(), self._f(self.bleed, 1.0), self._f(self.gap, 0.0))
         if cols < 1 or rows < 1:
-            self.layout_lbl.config(text="Passt nicht auf die Seite!", foreground="#ff6b6b")
+            self.layout_lbl.config(text="Does not fit on the page!", foreground="#ff6b6b")
         else:
-            self.layout_lbl.config(text=f"{cols} × {rows} Karten pro Seite\nje 63 × 88 mm", foreground=MUTED)
+            self.layout_lbl.config(text=f"{cols} × {rows} cards per page\n63 × 88 mm each", foreground=MUTED)
         if hasattr(self, "tree"):
             self._update_counts()
 
@@ -782,7 +799,7 @@ class App(BaseTk):
         self._update_undo_buttons()
         has = e is not None
         has_art = bool(e and e.custom_art)
-        for w in (self.w_art_btn, self.w_paste, self.w_minus, self.w_plus, self.w_rename):
+        for w in (self.w_art_btn, self.w_paste, self.w_resetbox, self.w_minus, self.w_plus, self.w_rename):
             w.state(["!disabled"] if has else ["disabled"])
         for w in (self.w_art_rm, self.w_mode1, self.w_mode2, self.w_mode3, self.w_zoom, self.w_fit, self.w_flip, self.w_rot,
                   self.w_zoom_in, self.w_zoom_out):
@@ -796,9 +813,9 @@ class App(BaseTk):
             board = core.BOARD_LABELS.get(e.board, "")
             self.i_sub.config(text=" · ".join(x for x in (f"{e.set_code.upper()} #{e.number}" if e.set_code else "",
                                                            board) if x))
-            self.i_link.config(text="Auf Scryfall ansehen ↗" if e.scryfall_uri else "")
+            self.i_link.config(text="View on Scryfall ↗" if e.scryfall_uri else "")
             self.art_lbl.config(text=os.path.basename(e.custom_art) if e.custom_art
-                                else "Noch kein eigenes Bild. Tipp: Bild direkt auf die Karte ziehen.")
+                                else "No custom image yet. Tip: drop an image directly onto the card.")
             self.mode.set(e.mode)
             self.zoom.set(e.zoom)
             self.copies_lbl.config(text=str(e.copies))
@@ -807,7 +824,7 @@ class App(BaseTk):
             self.border.set(e.border)
             self._update_zoom_label()
         else:
-            self.i_name.config(text="Keine Karte gewählt")
+            self.i_name.config(text="No card selected")
             self._setting_name = True
             self.rename_var.set("")
             self._setting_name = False
@@ -852,7 +869,7 @@ class App(BaseTk):
 
     def _pick_cut_color(self):
         from tkinter import colorchooser
-        col = colorchooser.askcolor(color=self.cutcolor.get(), title="Farbe der Schnittlinien", parent=self)[1]
+        col = colorchooser.askcolor(color=self.cutcolor.get(), title="Cut line color", parent=self)[1]
         if col:
             self.cutcolor.set(col)
             self.w_cutcolor.configure(bg=col)
@@ -916,9 +933,9 @@ class App(BaseTk):
         for e, x, y, w, h in self._pv_rects:
             if e is cur:
                 c.create_rectangle(x - 2, y - 2, x + w + 2, y + h + 2, outline=ACCENT, width=2)
-        self.pv_lbl.config(text=f"Seite {self.pv_page + 1} / {n}" if n else "Keine Karten")
-        self.hint.config(text=f"{s['page']} · {cols} × {rows} Karten pro Seite  ·  Mausrad/Pfeiltasten = blättern"
-                              "  ·  Klick auf eine Karte = bearbeiten")
+        self.pv_lbl.config(text=f"Page {self.pv_page + 1} / {n}" if n else "No cards")
+        self.hint.config(text=f"{s['page']} · {cols} × {rows} cards per page  ·  Mouse wheel/arrow keys = turn pages"
+                              "  ·  Click a card = edit")
 
     def _keep(self, photo):
         self._stage_img = photo
@@ -935,10 +952,10 @@ class App(BaseTk):
         e = self.cur
         if not e:
             self._view = None
-            c.create_text(cw // 2, ch // 2 - 14, text="Noch keine Karte ausgewählt", fill="#d0d0d0",
+            c.create_text(cw // 2, ch // 2 - 14, text="No card selected yet", fill="#d0d0d0",
                           font=self.F["stage"])
             c.create_text(cw // 2, ch // 2 + 14, fill=MUTED, font=self.F["stagesmall"],
-                          text="Füge oben einen Scryfall-Link oder ein Moxfield/Archidekt-Deck ein.")
+                          text="Paste a Scryfall link or a Moxfield/Archidekt deck at the top.")
             self.hint.config(text="")
             return
         W, H = e.base().size
@@ -958,7 +975,7 @@ class App(BaseTk):
         try:
             card = core.render_card(e, fast=fast, scale=k)
         except Exception as ex:  # noqa: BLE001
-            c.create_text(cw // 2, ch // 2, text=f"Fehler: {ex}", fill="#ff8080", width=cw - 40)
+            c.create_text(cw // 2, ch // 2, text=f"Error: {ex}", fill="#ff8080", width=cw - 40)
             return
         if card.size != (dw, dh):  # großes Fenster: Karte (max. Originalauflösung) auf die Bühne hochskalieren
             card = card.resize((dw, dh), Image.BILINEAR if fast else Image.LANCZOS)
@@ -984,22 +1001,36 @@ class App(BaseTk):
         c.create_image(0, 0, image=self._stage_img, anchor="nw")
 
         # Bildfeld mit Anfassern
-        if not (e.custom_art and e.mode in ("full", "frame")):
+        if self._box_editable(e):
             bx, by, bw, bh = e.art_box
             X0, Y0, X1, Y1 = x0 + bx * k, y0 + by * k, x0 + (bx + bw) * k, y0 + (by + bh) * k
+            c.create_rectangle(X0, Y0, X1, Y1, outline=ACCENT, width=1, dash=(5, 3))
+            hs = HANDLE * self.f
+            for hx, hy in self._handle_points(X0, Y0, X1, Y1).values():
+                c.create_rectangle(hx - hs / 2, hy - hs / 2, hx + hs / 2, hy + hs / 2, fill="#ffffff",
+                                   outline=ACCENT)
             if not e.custom_art:
-                c.create_rectangle(X0, Y0, X1, Y1, outline=ACCENT, width=1, dash=(5, 3))
                 cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
-                c.create_text(cx, cy - 9 * self.f, text="Klicken oder Bild hierher ziehen",
+                c.create_text(cx, cy - 9 * self.f, text="Click or drop an image here",
                               fill="#ffffff", font=self.F["section"])
-                c.create_text(cx, cy + 11 * self.f, text="um das Artwork zu ersetzen", fill="#dddddd",
+                c.create_text(cx, cy + 11 * self.f, text="to replace the artwork", fill="#dddddd",
                               font=self.F["muted"])
         if e.custom_art:
-            self.hint.config(text="Ziehen = verschieben  ·  Mausrad = zoomen (zur Maus)  ·  Pfeiltasten = "
-                                  "feinjustieren  ·  Doppelklick = einpassen")
+            self.hint.config(text="Drag = move  ·  Mouse wheel = zoom (towards cursor)  ·  Arrow keys = "
+                                  "fine-tune  ·  Double-click = fit  ·  White handles = resize image area")
         else:
-            self.hint.config(text="Bild auf die Karte ziehen oder klicken  ·  Strg+V fügt ein Bild aus "
-                                  "der Zwischenablage ein")
+            self.hint.config(text="Drop or click to add an image  ·  Ctrl+V pastes an image from the clipboard"
+                                  "  ·  White handles = resize image area")
+
+    @staticmethod
+    def _box_editable(e) -> bool:
+        return not (e.custom_art and e.mode in ("full", "frame"))
+
+    @staticmethod
+    def _handle_points(X0, Y0, X1, Y1):
+        mx, my = (X0 + X1) / 2, (Y0 + Y1) / 2
+        return {"nw": (X0, Y0), "n": (mx, Y0), "ne": (X1, Y0), "e": (X1, my),
+                "se": (X1, Y1), "s": (mx, Y1), "sw": (X0, Y1), "w": (X0, my)}
 
     @staticmethod
     def _now():
@@ -1039,9 +1070,13 @@ class App(BaseTk):
         if not e or not self._view or self.preview.get():
             return None
         x0, y0, k = self._view
-        if not (e.custom_art and e.mode in ("full", "frame")):
+        if self._box_editable(e):
             bx, by, bw, bh = e.art_box
             X0, Y0, X1, Y1 = x0 + bx * k, y0 + by * k, x0 + (bx + bw) * k, y0 + (by + bh) * k
+            r = HANDLE * self.f
+            for name, (hx, hy) in self._handle_points(X0, Y0, X1, Y1).items():
+                if abs(x - hx) <= r and abs(y - hy) <= r:
+                    return ("handle", name)
             if X0 <= x <= X1 and Y0 <= y <= Y1:
                 return ("art",) if e.custom_art else ("box",)
         elif e.custom_art:
@@ -1050,11 +1085,17 @@ class App(BaseTk):
                 return ("art",)
         return None
 
+    _CURSORS = {"nw": "size_nw_se", "se": "size_nw_se", "ne": "size_ne_sw", "sw": "size_ne_sw",
+                "n": "sb_v_double_arrow", "s": "sb_v_double_arrow", "e": "sb_h_double_arrow",
+                "w": "sb_h_double_arrow"}
+
     def _hover(self, ev):
         if self._drag:
             return
         h = self._hit(ev.x, ev.y)
-        cur = {"art": "fleur", "box": "hand2"}.get(h[0], "") if h else ""
+        cur = ""
+        if h:
+            cur = self._CURSORS[h[1]] if h[0] == "handle" else {"art": "fleur", "box": "hand2"}.get(h[0], "")
         if self.canvas.cget("cursor") != cur:
             self.canvas.configure(cursor=cur)
 
@@ -1076,7 +1117,10 @@ class App(BaseTk):
         if h[0] == "box":
             self.choose_art()
             return
-        self._drag = ("art", ev.x, ev.y, e.off_x, e.off_y)
+        if h[0] == "handle":
+            self._drag = ("handle", h[1], tuple(e.art_box))
+        else:
+            self._drag = ("art", ev.x, ev.y, e.off_x, e.off_y)
         self._schedule_render(fast=True, delay=0)
 
     def _motion(self, ev):
@@ -1084,10 +1128,26 @@ class App(BaseTk):
         if not (self._drag and e and self._view):
             return
         k = self._view[2]
-        _, sx, sy, ox, oy = self._drag
-        bx, by, bw, bh = core.target_box(e)
-        e.off_x = ox + (ev.x - sx) / k / bw
-        e.off_y = oy + (ev.y - sy) / k / bh
+        if self._drag[0] == "art":
+            _, sx, sy, ox, oy = self._drag
+            bx, by, bw, bh = core.target_box(e)
+            e.off_x = ox + (ev.x - sx) / k / bw
+            e.off_y = oy + (ev.y - sy) / k / bh
+        else:  # Bildfeld an einer Ecke/Kante vergrößern oder verkleinern
+            _, name, (bx, by, bw, bh) = self._drag
+            W, H = e.base().size
+            px, py = self._to_card(ev.x, ev.y)
+            x1, y1, x2, y2 = bx, by, bx + bw, by + bh
+            if "w" in name:
+                x1 = min(max(0, px), x2 - 20)
+            if "e" in name:
+                x2 = max(min(W, px), x1 + 20)
+            if "n" in name:
+                y1 = min(max(0, py), y2 - 20)
+            if "s" in name:
+                y2 = max(min(H, py), y1 + 20)
+            e.art_box = (round(x1), round(y1), round(x2 - x1), round(y2 - y1))
+            e.art_windows = []
         self._schedule_render(fast=True)
 
     def _release(self, _ev):
@@ -1183,30 +1243,30 @@ class App(BaseTk):
 
         def done(res, err):
             if err or not res:
-                self._busy_off("Kein normaler Druck gefunden – Bildfeld bitte von Hand prüfen." if not err
-                               else f"Fehler: {err}")
+                self._busy_off("No regular printing found – please check the image area manually." if not err
+                               else f"Error: {err}")
                 e.info["special"] = False
                 return
             core.apply_replacement(e, res)
-            self._busy_off(f"{old} ist ein Full-Art-Druck: normaler Druck {e.set_code.upper()} #{e.number} "
-                           f"wird verwendet.")
+            self._busy_off(f"{old} is a full-art printing: using regular printing {e.set_code.upper()} #{e.number} "
+                           f"instead.")
             self._refresh_controls()
             self._refresh_row(e)
 
-        self.run_bg(lambda: core.regular_replacement(e), done, "Suche normalen Druck (kein Full Art)…")
+        self.run_bg(lambda: core.regular_replacement(e), done, "Looking for a regular printing (no full art)…")
 
     def _load_info(self, e):
         """Ältere Projekte: Kartentext für den Full-Art-Rahmen von Scryfall nachladen."""
         def done(res, err):
             if err:
-                self._busy_off("Kartentext konnte nicht geladen werden.")
-                messagebox.showerror("Fehler", str(err))
+                self._busy_off("Card text could not be loaded.")
+                messagebox.showerror("Error", str(err))
                 return
             e.info = res
-            self._busy_off("Kartentext geladen.")
+            self._busy_off("Card text loaded.")
             self._render_stage()
             self._refresh_row(e)
-        self.run_bg(lambda: core.fetch_info(e), done, "Lade Kartentext…")
+        self.run_bg(lambda: core.fetch_info(e), done, "Loading card text…")
 
     def _rename_changed(self):
         e = self.cur
@@ -1269,7 +1329,7 @@ class App(BaseTk):
     def choose_art(self):
         if not self.cur:
             return
-        path = filedialog.askopenfilename(title="Artwork wählen", filetypes=IMG_TYPES)
+        path = filedialog.askopenfilename(title="Choose artwork", filetypes=IMG_TYPES)
         if path:
             self.set_art(path)
 
@@ -1281,7 +1341,7 @@ class App(BaseTk):
             with Image.open(path) as im:
                 im.verify()
         except Exception as ex:  # noqa: BLE001
-            messagebox.showerror("Fehler", f"Bild kann nicht geöffnet werden:\n{ex}")
+            messagebox.showerror("Error", f"Cannot open the image:\n{ex}")
             return
         e.custom_art = path
         e.zoom, e.off_x, e.off_y, e.flip_h, e.rotate = 1.0, 0.0, 0.0, False, 0
@@ -1290,7 +1350,7 @@ class App(BaseTk):
         self._refresh_controls()
         self._refresh_row(e)
         self._schedule_final()
-        self.set_status(f"Artwork gesetzt: {os.path.basename(path)}")
+        self.set_status(f"Artwork set: {os.path.basename(path)}")
         self._ensure_regular(e)
 
     def remove_art(self):
@@ -1331,11 +1391,46 @@ class App(BaseTk):
             self._render_stage()
             self._refresh_row(e)
 
+    def reset_box(self):
+        """Image area back to the automatically detected default (detects again for older projects)."""
+        e = self.cur
+        if not e:
+            return
+
+        def apply(box, windows):
+            e.art_box, e.art_windows = tuple(box), [tuple(w) for w in windows]
+            e.auto_box, e.auto_windows = list(e.art_box), [list(w) for w in e.art_windows]
+            self._commit(e)
+            self._refresh_controls()
+            self._refresh_row(e)
+
+        if e.auto_box:
+            apply(e.auto_box, e.auto_windows)
+            return
+
+        def job():
+            card = core.resolve_card(f"https://scryfall.com/card/{e.set_code}/{e.number}")
+            faces = core.card_faces(card)
+            face = next((f for f in faces if f["name"] == e.name), faces[0])
+            crop = core.download_image(face["image_uris"]["art_crop"],
+                                       core._cache_name(card, face["face"], "artcrop"))
+            return core.detect_art_box(e.image_path, crop, split=card.get("layout") == "split")
+
+        def done(res, err):
+            if err:
+                self._busy_off("Detection failed, using the standard image area.")
+                res = ((57, 118, 631, 462), [])
+            else:
+                self._busy_off("Image area reset.")
+            apply(*res)
+
+        self.run_bg(job, done, "Detecting image area…")
+
     # ================================================================== Rückgängig / Wiederholen
     # Einträge auf den Stapeln: ("entry", Karte, Stand) für Bildbearbeitung/Anzahl,
     # ("list", Kartenliste, Auswahl) für Löschen, Hinzufügen, Duplizieren und Verschieben.
     _UNDO_FIELDS = ("custom_art", "mode", "zoom", "off_x", "off_y", "flip_h", "rotate", "frame_style",
-                    "plate_alpha", "border", "custom_name", "copies")
+                    "plate_alpha", "border", "custom_name", "copies", "art_box", "art_windows")
 
     def _state(self, e: CardEntry) -> tuple:
         return tuple(getattr(e, f) for f in self._UNDO_FIELDS)
@@ -1415,6 +1510,38 @@ class App(BaseTk):
     def redo(self):
         self._step(self._redo, self._undo)
     # ================================================================== Listen-Aktionen
+    def _row_press(self, ev):
+        iid = self.tree.identify_row(ev.y)
+        self._row_dnd = {"iid": iid, "y": ev.y, "moved": False} if iid else None
+
+    def _row_drag(self, ev):
+        st = getattr(self, "_row_dnd", None)
+        if not st or (not st["moved"] and abs(ev.y - st["y"]) < 6):
+            return
+        target = self.tree.identify_row(ev.y)
+        if not st["moved"]:
+            st["moved"] = True
+            self._push_list()
+            self.tree.configure(cursor="sb_v_double_arrow")
+        if target and target != st["iid"]:
+            self.tree.move(st["iid"], "", self.tree.index(target))
+            self.tree.see(st["iid"])
+
+    def _row_drop(self, _ev):
+        st, self._row_dnd = getattr(self, "_row_dnd", None), None
+        if not st or not st["moved"]:
+            return
+        self.tree.configure(cursor="")
+        by_id = {str(id(e)): e for e in self.entries}
+        new = [by_id[i] for i in self.tree.get_children() if i in by_id]
+        if [id(e) for e in new] == [id(e) for e in self.entries]:
+            self._undo.pop()  # nichts verändert
+            self._update_undo_buttons()
+            return
+        self.entries = new
+        self.tree.selection_set(st["iid"])
+        self._update_counts()
+
     def move(self, d):
         i = self.cur_index
         if i is None or not (0 <= i + d < len(self.entries)):
@@ -1442,7 +1569,7 @@ class App(BaseTk):
         self._refresh_list(min(i, len(self.entries) - 1) if self.entries else None)
 
     def clear_all(self):
-        if self.entries and messagebox.askyesno("Alle entfernen", "Alle Karten aus der Liste entfernen?"):
+        if self.entries and messagebox.askyesno("Remove all", "Remove all cards from the list?"):
             self._push_list()
             self.entries.clear()
             self._refresh_list()
@@ -1502,7 +1629,7 @@ class App(BaseTk):
                     line.idx = i
                     batch.append(line)
             if batch:
-                es, errs = core.entries_from_lines(batch, progress=lambda d, t: self._progress(d, t, "Lade Karten"))
+                es, errs = core.entries_from_lines(batch, progress=lambda d, t: self._progress(d, t, "Loading cards"))
                 errors += errs
                 for e in es:
                     slots[e._src_idx].append(e)
@@ -1510,18 +1637,18 @@ class App(BaseTk):
 
         def done(res, err):
             if err:
-                self._busy_off("Fehler beim Import.")
-                messagebox.showerror("Fehler", str(err))
+                self._busy_off("Import failed.")
+                messagebox.showerror("Error", str(err))
                 return
             added, errors = res
             if added:
                 self._clear_entry()
             self._add_entries(added)
-            self._busy_off(f"{len(added)} Karte(n) hinzugefügt." + (f" {len(errors)} Fehler." if errors else ""))
+            self._busy_off(f"{len(added)} card(s) added." + (f" {len(errors)} errors." if errors else ""))
             if errors:
-                messagebox.showwarning("Nicht gefunden", "\n".join(errors[:25]))
+                messagebox.showwarning("Not found", "\n".join(errors[:25]))
 
-        self.run_bg(job, done, "Lade Karten von Scryfall…", determinate=len(parsed) > 1)
+        self.run_bg(job, done, "Loading cards from Scryfall…", determinate=len(parsed) > 1)
 
     def _dialog(self, title, w, h):
         d = tk.Toplevel(self)
@@ -1538,10 +1665,10 @@ class App(BaseTk):
         return d, fr
 
     def bulk_dialog(self):
-        d, fr = self._dialog("Kartenliste einfügen", 640, 480)
-        ttk.Label(fr, text="Kartenliste einfügen", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(fr, text="Eine Karte pro Zeile: Scryfall-Link, Name oder Export-Format,\n"
-                           "z. B. „4 Lightning Bolt“, „1 Sol Ring (C21) 263“ oder „2x Counterspell“.",
+        d, fr = self._dialog("Paste card list", 640, 480)
+        ttk.Label(fr, text="Paste card list", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(fr, text="One card per line: Scryfall link, name or export format,\n"
+                           "e.g. “4 Lightning Bolt”, “1 Sol Ring (C21) 263” or “2x Counterspell”.",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 10))
         txt = tk.Text(fr, wrap="none", font=self.F["mono"], bg="#2b2b2b", fg="#eaeaea",
                       insertbackground="#ffffff", relief="flat", padx=8, pady=8)
@@ -1560,13 +1687,13 @@ class App(BaseTk):
             if any(l.strip() for l in rest):
                 self.import_text(rest)
 
-        ttk.Button(bf, text="Hinzufügen", style="Accent.TButton", command=ok).pack(side="right")
-        ttk.Button(bf, text="Abbrechen", command=d.destroy).pack(side="right", padx=8)
+        ttk.Button(bf, text="Add", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="right", padx=8)
 
     def deck_dialog(self, url: str = ""):
-        d, fr = self._dialog("Deck importieren", 600, 430)
-        ttk.Label(fr, text="Deck importieren", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(fr, text="Link zu einem öffentlichen Deck auf Moxfield oder Archidekt.",
+        d, fr = self._dialog("Import deck", 600, 430)
+        ttk.Label(fr, text="Import deck", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(fr, text="Link to a public deck on Moxfield or Archidekt.",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 10))
         uv = tk.StringVar(value=url)
         ent = ttk.Entry(fr, textvariable=uv, font=self.F["body"])
@@ -1578,18 +1705,18 @@ class App(BaseTk):
         left, right = ttk.Frame(opts), ttk.Frame(opts)
         left.pack(side="left", anchor="n")
         right.pack(side="left", anchor="n", padx=(40, 0))
-        ttk.Label(left, text="Bereiche", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
+        ttk.Label(left, text="Sections", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
         boards = {"commander": tk.BooleanVar(value=True), "main": tk.BooleanVar(value=True),
                   "side": tk.BooleanVar(value=False), "maybe": tk.BooleanVar(value=False)}
         for k, v in boards.items():
             ttk.Checkbutton(left, text=core.BOARD_LABELS[k], variable=v).pack(anchor="w")
-        ttk.Label(right, text="Optionen", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
+        ttk.Label(right, text="Options", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
         backs = tk.BooleanVar(value=True)
         nobasics = tk.BooleanVar(value=False)
         replace = tk.BooleanVar(value=False)
-        ttk.Checkbutton(right, text="Rückseiten doppelseitiger Karten", variable=backs).pack(anchor="w")
-        ttk.Checkbutton(right, text="Standardländer weglassen", variable=nobasics).pack(anchor="w")
-        ttk.Checkbutton(right, text="Aktuelle Liste ersetzen", variable=replace).pack(anchor="w")
+        ttk.Checkbutton(right, text="Back faces of double-faced cards", variable=backs).pack(anchor="w")
+        ttk.Checkbutton(right, text="Skip basic lands", variable=nobasics).pack(anchor="w")
+        ttk.Checkbutton(right, text="Replace current list", variable=replace).pack(anchor="w")
 
         bf = ttk.Frame(fr)
         bf.pack(fill="x", side="bottom")
@@ -1597,16 +1724,16 @@ class App(BaseTk):
         def ok():
             link = uv.get().strip()
             if not core.is_deck_url(link):
-                messagebox.showerror("Deck importieren", "Bitte einen Link wie\nhttps://moxfield.com/decks/…\n"
-                                                         "oder https://archidekt.com/decks/… einfügen.", parent=d)
+                messagebox.showerror("Import deck", "Please paste a link like\nhttps://moxfield.com/decks/…\n"
+                                                         "or https://archidekt.com/decks/…", parent=d)
                 return
             sel = {k for k, v in boards.items() if v.get()}
             d.destroy()
             self.import_deck(link, sel, backs.get(), nobasics.get(), replace.get())
 
         ent.bind("<Return>", lambda e: ok())
-        ttk.Button(bf, text="Importieren", style="Accent.TButton", command=ok).pack(side="right")
-        ttk.Button(bf, text="Abbrechen", command=d.destroy).pack(side="right", padx=8)
+        ttk.Button(bf, text="Import", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="right", padx=8)
 
     def import_deck(self, url, boards, backs, nobasics, replace):
         def job():
@@ -1617,16 +1744,16 @@ class App(BaseTk):
             order = {"commander": 0, "main": 1, "side": 2, "maybe": 3}
             lines.sort(key=lambda l: order.get(l.board, 9))
             if not lines:
-                raise core.ScryfallError("In den gewählten Bereichen sind keine Karten.")
-            self.after(0, lambda: self.set_status(f"„{name}“: lade {len(lines)} Karten…"))
+                raise core.ScryfallError("There are no cards in the selected sections.")
+            self.after(0, lambda: self.set_status(f"“{name}”: loading {len(lines)} cards…"))
             es, errs = core.entries_from_lines(lines, include_backs=backs,
-                                               progress=lambda dn, t: self._progress(dn, t, f"„{name}“: Karte"))
+                                               progress=lambda dn, t: self._progress(dn, t, f"“{name}”: card"))
             return name, es, errs
 
         def done(res, err):
             if err:
-                self._busy_off("Deck-Import fehlgeschlagen.")
-                messagebox.showerror("Deck importieren", str(err))
+                self._busy_off("Deck import failed.")
+                messagebox.showerror("Import deck", str(err))
                 return
             name, es, errs = res
             self._clear_entry()
@@ -1638,11 +1765,11 @@ class App(BaseTk):
             self._update_title()
             self._add_entries(es, replace=replace)
             total = sum(e.copies for e in es)
-            self._busy_off(f"Deck „{name}“ importiert: {total} Karten." + (f" {len(errs)} Fehler." if errs else ""))
+            self._busy_off(f"Deck “{name}” imported: {total} cards." + (f" {len(errs)} errors." if errs else ""))
             if errs:
-                messagebox.showwarning("Nicht alles gefunden", "\n".join(errs[:25]))
+                messagebox.showwarning("Not everything was found", "\n".join(errs[:25]))
 
-        self.run_bg(job, done, "Lade Deck…", determinate=True)
+        self.run_bg(job, done, "Loading deck…", determinate=True)
 
     # ================================================================== Projekt
     def _settings(self):
@@ -1660,11 +1787,11 @@ class App(BaseTk):
         self._saved_sig = ""
         self._refresh_list()
         self._update_title()
-        self.set_status("Neue Sitzung. Die vorherige ist unter Datei → Sitzungen… gespeichert.")
+        self.set_status("New session. The previous one is saved under File → Sessions….")
 
     # ---- Sitzungen (werden automatisch gespeichert)
     def _default_session_name(self):
-        self._default_name_at_start = "Sitzung " + time.strftime("%d.%m.%Y %H:%M")
+        self._default_name_at_start = "Session " + time.strftime("%d.%m.%Y %H:%M")
         return self._default_name_at_start
 
     def _update_title(self):
@@ -1685,7 +1812,7 @@ class App(BaseTk):
                     self._saved_sig = self._session_sig()
                     core.save_settings(last_session=self.session_id)
         except Exception as ex:  # noqa: BLE001
-            self.set_status(f"Sitzung konnte nicht gespeichert werden: {ex}")
+            self.set_status(f"Session could not be saved: {ex}")
         if reschedule:
             self.after(3000, self._autosave)
 
@@ -1710,23 +1837,23 @@ class App(BaseTk):
         def done(res, err):
             self._loading = False
             if err:
-                self._busy_off("Sitzung konnte nicht geladen werden.")
+                self._busy_off("Session could not be loaded.")
                 if not quiet:
-                    messagebox.showerror("Fehler", str(err))
+                    messagebox.showerror("Error", str(err))
                 return
             entries, settings, name, missing = res
             if quiet and self.entries:  # inzwischen wurde schon etwas hinzugefügt: nicht überschreiben
                 self._busy_off()
                 return
             self.session_id, self.session_name = sid, name
-            self._apply_loaded(entries, settings, missing, f"Sitzung „{name}“ geladen ({len(entries)} Einträge).")
+            self._apply_loaded(entries, settings, missing, f"Session “{name}” loaded ({len(entries)} entries).")
             self._saved_sig = self._session_sig()
             core.save_settings(last_session=sid)
 
-        self.run_bg(job, done, "Lade Sitzung…")
+        self.run_bg(job, done, "Loading session…")
 
     def rename_current_session(self):
-        name = simpledialog.askstring("Sitzung umbenennen", "Name der Sitzung:", initialvalue=self.session_name,
+        name = simpledialog.askstring("Rename session", "Session name:", initialvalue=self.session_name,
                                       parent=self)
         if name and name.strip():
             self.session_name = name.strip()
@@ -1735,10 +1862,10 @@ class App(BaseTk):
 
     def sessions_dialog(self):
         self._autosave(False)
-        d, fr = self._dialog("Sitzungen", 680, 480)
-        ttk.Label(fr, text="Gespeicherte Sitzungen", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(fr, text="Jede Sitzung wird automatisch gespeichert: Kartenliste, Platzierung, Namen, Kopien "
-                           "und deine Bilder. Doppelklick öffnet eine Sitzung.",
+        d, fr = self._dialog("Sessions", 680, 480)
+        ttk.Label(fr, text="Saved sessions", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(fr, text="Every session is saved automatically: card list, placement, names, copies "
+                           "and your images. Double-click opens a session.",
                   style="Muted.TLabel", wraplength=int(620 * self.f * self.ui_scale)).pack(anchor="w", pady=(4, 10))
         bf = ttk.Frame(fr)
         bf.pack(fill="x", side="bottom", pady=(12, 0))
@@ -1746,8 +1873,8 @@ class App(BaseTk):
         tf.pack(fill="both", expand=True)
         tv = ttk.Treeview(tf, columns=("name", "cards", "date"), show="headings", selectmode="browse",
                           style="Plain.Treeview")
-        for col, txt, wd, anc in (("name", "Name", 320, "w"), ("cards", "Karten", 110, "center"),
-                                  ("date", "Zuletzt geändert", 160, "w")):
+        for col, txt, wd, anc in (("name", "Name", 320, "w"), ("cards", "Cards", 110, "center"),
+                                  ("date", "Last modified", 160, "w")):
             tv.heading(col, text=txt, anchor=anc)
             tv.column(col, width=int(wd * self.f * self.ui_scale), anchor=anc, stretch=(col == "name"))
         sb = ttk.Scrollbar(tf, orient="vertical", command=tv.yview)
@@ -1758,8 +1885,8 @@ class App(BaseTk):
         def fill():
             tv.delete(*tv.get_children())
             for x in core.list_sessions():
-                cur = "  (aktuell)" if x["id"] == self.session_id else ""
-                art = f", {x['art']} Bilder" if x["art"] else ""
+                cur = "  (current)" if x["id"] == self.session_id else ""
+                art = f", {x['art']} images" if x["art"] else ""
                 tv.insert("", "end", iid=x["id"], values=(x["name"] + cur, f"{x['cards']}{art}",
                                                           time.strftime("%d.%m.%Y %H:%M",
                                                                         time.localtime(x["updated"]))))
@@ -1782,8 +1909,8 @@ class App(BaseTk):
             sid = sel()
             if not sid:
                 return
-            old = tv.set(sid, "name").replace("  (aktuell)", "")
-            name = simpledialog.askstring("Umbenennen", "Name der Sitzung:", initialvalue=old, parent=d)
+            old = tv.set(sid, "name").replace("  (current)", "")
+            name = simpledialog.askstring("Rename", "Session name:", initialvalue=old, parent=d)
             if name and name.strip():
                 core.rename_session(sid, name.strip())
                 if sid == self.session_id:
@@ -1798,9 +1925,9 @@ class App(BaseTk):
             if not sid:
                 return
             nm = tv.set(sid, "name")
-            if messagebox.askyesno("Sitzung löschen", f"„{nm}“ endgültig löschen?\n"
-                                   "Die Kartenliste und die darin gespeicherten Bildkopien werden entfernt. "
-                                   "Das kann nicht rückgängig gemacht werden.", parent=d):
+            if messagebox.askyesno("Delete session", f"Delete “{nm}” permanently?\n"
+                                   "The card list and the image copies stored with it will be removed. "
+                                   "This cannot be undone.", parent=d):
                 core.delete_session(sid)
                 if sid == self.session_id:
                     self.session_id = None
@@ -1813,11 +1940,11 @@ class App(BaseTk):
 
         tv.bind("<Double-Button-1>", do_open)
         tv.bind("<Return>", do_open)
-        ttk.Button(bf, text="Öffnen", style="Accent.TButton", command=do_open).pack(side="right")
-        ttk.Button(bf, text="Schließen", command=d.destroy).pack(side="right", padx=8)
-        ttk.Button(bf, text="Neue Sitzung", command=do_new).pack(side="left")
-        ttk.Button(bf, text="Umbenennen…", command=do_rename).pack(side="left", padx=8)
-        ttk.Button(bf, text="Löschen", command=do_delete).pack(side="left")
+        ttk.Button(bf, text="Open", style="Accent.TButton", command=do_open).pack(side="right")
+        ttk.Button(bf, text="Close", command=d.destroy).pack(side="right", padx=8)
+        ttk.Button(bf, text="New session", command=do_new).pack(side="left")
+        ttk.Button(bf, text="Rename…", command=do_rename).pack(side="left", padx=8)
+        ttk.Button(bf, text="Delete", command=do_delete).pack(side="left")
         fill()
 
     @staticmethod
@@ -1847,24 +1974,24 @@ class App(BaseTk):
         self._update_title()
         self._busy_off(msg)
         if missing:
-            messagebox.showwarning("Artwork fehlt", "Diese Bilder wurden nicht gefunden:\n" + "\n".join(missing[:15]))
+            messagebox.showwarning("Artwork missing", "These images were not found:\n" + "\n".join(missing[:15]))
 
     # ---- Export/Import als Datei (zum Weitergeben oder Sichern)
     def save_project(self, save_as=True):
         if not self.entries:
-            messagebox.showinfo("Exportieren", "Die Kartenliste ist leer.")
+            messagebox.showinfo("Export", "The card list is empty.")
             return
-        path = filedialog.asksaveasfilename(title="Sitzung als Datei exportieren", defaultextension=".mtgproxy",
+        path = filedialog.asksaveasfilename(title="Export session as file", defaultextension=".mtgproxy",
                                             initialfile=f"{self.session_name}.mtgproxy".replace(":", "-"),
-                                            filetypes=[("MTG-Proxy-Projekt", "*.mtgproxy")])
+                                            filetypes=[("MTG proxy project", "*.mtgproxy")])
         if not path:
             return
         core.save_project(self.entries, self._settings(), path)
-        self.set_status(f"Exportiert (inkl. Bilder): {path}")
+        self.set_status(f"Exported (including images): {path}")
 
     def open_project(self):
-        path = filedialog.askopenfilename(title="Datei öffnen",
-                                          filetypes=[("MTG-Proxy-Projekt", "*.mtgproxy"), ("Alle", "*.*")])
+        path = filedialog.askopenfilename(title="Open file",
+                                          filetypes=[("MTG proxy project", "*.mtgproxy"), ("All", "*.*")])
         if path:
             self._load_project_path(path)
 
@@ -1880,28 +2007,28 @@ class App(BaseTk):
         def done(res, err):
             self._loading = False
             if err:
-                self._busy_off("Laden fehlgeschlagen.")
-                messagebox.showerror("Fehler", str(err))
+                self._busy_off("Loading failed.")
+                messagebox.showerror("Error", str(err))
                 return
             entries, s_, missing = res
             self.session_id = None
             self.session_name = os.path.splitext(os.path.basename(path))[0]
             self._saved_sig = ""
-            self._apply_loaded(entries, s_, missing, f"Geladen: {os.path.basename(path)} (als neue Sitzung)")
+            self._apply_loaded(entries, s_, missing, f"Loaded: {os.path.basename(path)} (as a new session)")
 
-        self.run_bg(job, done, "Lade Datei…")
+        self.run_bg(job, done, "Loading file…")
 
     # ================================================================== Export
     def export_pdf(self):
         if not self.entries:
-            messagebox.showinfo("PDF exportieren", "Füge zuerst Karten hinzu.")
+            messagebox.showinfo("Export PDF", "Add some cards first.")
             return
         s = self._settings()
         cols, rows, *_ = core.layout(s["page"], s["bleed"], s["gap"])
         if cols < 1 or rows < 1:
-            messagebox.showerror("PDF exportieren", "Mit diesen Einstellungen passt keine Karte auf die Seite.")
+            messagebox.showerror("Export PDF", "With these settings no card fits on the page.")
             return
-        path = filedialog.asksaveasfilename(title="PDF speichern", defaultextension=".pdf",
+        path = filedialog.asksaveasfilename(title="Save PDF", defaultextension=".pdf",
                                             initialfile="mtg_proxies.pdf", filetypes=[("PDF", "*.pdf")])
         if not path:
             return
@@ -1911,140 +2038,143 @@ class App(BaseTk):
             return core.export_pdf(entries, path, page=s["page"], bleed_mm=s["bleed"], gap_mm=s["gap"],
                                    cut_marks=s["cutmarks"], lossless=s["lossless"], cut_lines=s["cutlines"],
                                    cut_color=s["cutcolor"], cut_style=s["cutstyle"],
-                                   progress=lambda d, t: self._progress(d, t, "PDF: Karte"))
+                                   progress=lambda d, t: self._progress(d, t, "PDF: card"))
 
         def done(res, err):
             if err:
-                self._busy_off("Export fehlgeschlagen.")
-                messagebox.showerror("Fehler", str(err))
+                self._busy_off("Export failed.")
+                messagebox.showerror("Error", str(err))
                 return
-            self._busy_off(f"PDF gespeichert ({res} Seite(n)): {path}")
-            if messagebox.askyesno("PDF exportiert",
-                                   f"{res} Seite(n) gespeichert.\n\nWichtig: Beim Drucken „Tatsächliche Größe“ "
-                                   f"bzw. 100 % wählen (nicht „An Seite anpassen“).\n\nPDF jetzt öffnen?"):
+            self._busy_off(f"PDF saved ({res} page(s)): {path}")
+            if messagebox.askyesno("PDF exported",
+                                   f"{res} page(s) saved.\n\nImportant: when printing, choose “Actual size” "
+                                   f"or 100 % (not “Fit to page”).\n\nOpen the PDF now?"):
                 try:
                     os.startfile(path)
                 except Exception:  # noqa: BLE001
                     pass
 
-        self.run_bg(job, done, "Erzeuge PDF…", determinate=True)
+        self.run_bg(job, done, "Creating PDF…", determinate=True)
 
     HELP = [
-        ("Schnellstart", "★", [
-            ("p", "In vier Schritten zum druckfertigen Proxy-Bogen:"),
-            ("steps", ["Karte oder Deck oben in das Eingabefeld einfügen und Enter drücken.",
-                       "Karte links in der Liste auswählen und ein eigenes Bild auf die Karte ziehen.",
-                       "Bild mit der Maus zurechtschieben und zoomen, Darstellungsart rechts wählen.",
-                       "Mit „PDF-Vorschau“ prüfen und unten auf „PDF exportieren“ klicken."]),
-            ("tip", "Fast jedes Element erklärt sich selbst: Maus kurz darüber halten zeigt einen Hinweis."),
+        ("Quick start", "★", [
+            ("p", "Four steps to a print-ready proxy sheet:"),
+            ("steps", ["Paste a card or deck into the input field at the top and press Enter.",
+                       "Select a card in the list on the left and drop your own image onto the card.",
+                       "Move and zoom the image with the mouse, pick a display mode on the right.",
+                       "Check everything in “PDF preview” and click “Export PDF” at the bottom."]),
+            ("tip", "Almost every control explains itself: hover the mouse over it for a moment to see a hint."),
         ]),
-        ("Karten hinzufügen", "＋", [
-            ("p", "Das Eingabefeld oben versteht mehrere Arten von Eingaben:"),
-            ("b", ["Scryfall-Link einer Karte: genau dieser Druck (Set und Nummer) wird verwendet.",
-                   "Kartenname, z. B. „Lightning Bolt“: Scryfall sucht den passenden Druck.",
-                   "Decklink von Moxfield oder Archidekt: das ganze (öffentliche) Deck wird geladen, "
-                   "inklusive Anzahl und Commander/Sideboard-Zuordnung."]),
-            ("h", "Liste einfügen…"),
-            ("p", "Nimmt eine ganze Deckliste als Text, eine Karte pro Zeile, z. B. „4 Lightning Bolt“. Ideal, um Listen aus anderen Programmen zu übernehmen."),
-            ("h", "Deck importieren…"),
-            ("p", "Dasselbe wie ein Decklink im Eingabefeld, aber mit eigenem Dialog. Mit „Aktuelle Liste "
-                  "ersetzen“ wird die Liste ausgetauscht, sonst ergänzt."),
-            ("tip", "Doppelseitige Karten werden automatisch als zwei Karten (Vorder- und Rückseite) angelegt."),
+        ("Adding cards", "＋", [
+            ("p", "The input field at the top understands several kinds of input:"),
+            ("b", ["A Scryfall card link: exactly this printing (set and number) is used.",
+                   "A card name, e.g. “Lightning Bolt”: Scryfall finds a matching printing.",
+                   "A Moxfield or Archidekt deck link: the whole (public) deck is loaded, "
+                   "including quantities and commander/sideboard sections."]),
+            ("h", "Paste list…"),
+            ("p", "Takes a whole deck list as text, one card per line, e.g. “4 Lightning Bolt”. Ideal for "
+                  "lists exported from other programs."),
+            ("h", "Import deck…"),
+            ("p", "Same as a deck link in the input field, but with its own dialog. With “Replace current "
+                  "list” the list is replaced, otherwise the cards are added."),
+            ("tip", "Double-faced cards are automatically added as two cards (front and back)."),
         ]),
-        ("Kartenliste", "☰", [
-            ("p", "Links stehen alle Karten der Sitzung mit Vorschaubild, Set und Anzahl. Karten mit eigenem "
-                  "Artwork sind mit ★ markiert, umbenannte zeigen den Originalnamen in Klammern."),
-            ("keys", [("▲ / ▼", "Reihenfolge ändern (bestimmt die Reihenfolge im PDF)"),
-                      ("Duplizieren", "Kopie der Karte, z. B. für ein zweites Artwork"),
-                      ("Entfernen / Entf", "Ausgewählte Karte löschen"),
-                      ("Alle", "Liste leeren"),
-                      ("+ / −", "Anzahl der Kopien ändern (auch rechts unter „Anzahl Kopien“)")]),
+        ("Card list", "☰", [
+            ("p", "On the left you see all cards of the session with thumbnail, set and quantity. Cards with "
+                  "your own artwork are marked with ★, renamed cards show the original name in brackets."),
+            ("keys", [("Drag & drop", "Drag a card up or down to change the order (also the order in the PDF)"),
+                      ("▲ / ▼", "Move the selected card up or down"),
+                      ("Duplicate", "Copy of the card, e.g. for a second artwork"),
+                      ("Remove / Del", "Delete the selected card"),
+                      ("All", "Clear the list"),
+                      ("+ / −", "Change the number of copies (also on the right under “Copies”)")]),
         ]),
-        ("Eigenes Artwork", "🖼", [
-            ("p", "So kommt ein Bild auf die Karte:"),
-            ("b", ["Bilddatei aus dem Explorer direkt auf die Karte ziehen,",
-                   "auf das Bildfeld klicken oder rechts „Bild wählen…“ nutzen,",
-                   "ein kopiertes Bild mit Strg+V einfügen (z. B. aus dem Browser)."]),
-            ("p", "„Entfernen“ stellt das Original-Artwork wieder her."),
-            ("h", "Bild platzieren"),
-            ("keys", [("Ziehen", "Bild verschieben. Dabei wird das ganze Bild halbtransparent gezeigt"),
-                      ("Mausrad", "Zoomen, der Punkt unter der Maus bleibt stehen"),
-                      ("Pfeiltasten", "Feinjustieren, mit Umschalt in größeren Schritten"),
-                      ("+ / −", "Zoomen per Tastatur"),
-                      ("Doppelklick", "Einpassen: Bild füllt das Feld wieder komplett"),
-                      ("⇋ Spiegeln", "Bild horizontal spiegeln"),
-                      ("⟳ Drehen", "Bild um 90° drehen")]),
-            ("tip", "Das Bildfeld wird für jede Karte automatisch erkannt und ist fest. Ist die gewählte Karte "
-                    "ein randloser oder Full-Art-Druck, nimmt das Programm im Modus „Nur Bildfeld“ automatisch "
-                    "einen normalen Druck derselben Karte."),
+        ("Your artwork", "🖼", [
+            ("p", "How to put an image on a card:"),
+            ("b", ["drag an image file from Explorer directly onto the card,",
+                   "click the image area or use “Choose image…” on the right,",
+                   "paste a copied image with Ctrl+V (e.g. from your browser)."]),
+            ("p", "“Remove” restores the original artwork."),
+            ("h", "Placing the image"),
+            ("keys", [("Drag", "Move the image. While moving, the whole image is shown semi-transparently"),
+                      ("Mouse wheel", "Zoom, the point under the cursor stays in place"),
+                      ("Arrow keys", "Fine-tune, hold Shift for bigger steps"),
+                      ("+ / −", "Zoom with the keyboard"),
+                      ("Double-click", "Fit: the image fills the area completely again"),
+                      ("⇋ Flip", "Mirror the image horizontally"),
+                      ("⟳ Rotate", "Rotate the image by 90°")]),
+            ("h", "Image area"),
+            ("p", "The image area is detected automatically for every card. If it is slightly off, drag the "
+                  "white handles at its corners and edges. “Reset” on the right restores the detected "
+                  "default, and Ctrl+Z undoes every change."),
+            ("tip", "If the selected card is a borderless or full-art printing, the program automatically uses "
+                    "a regular printing of the same card in “Replace image area only” mode."),
         ]),
-        ("Darstellungsarten", "◧", [
-            ("h", "Nur Bildfeld ersetzen"),
-            ("p", "Der originale Kartenrahmen bleibt, nur das Artwork im Bildfeld wird ausgetauscht. "
-                  "Sieht aus wie die echte Karte mit neuem Bild."),
-            ("h", "Full Art mit Kartentext"),
-            ("p", "Das Bild füllt die ganze Karte. Darüber baut das Programm einen eigenen, verzierten Rahmen: "
-                  "Titelleiste mit Manakosten (bei legendären Karten mit Krone), Typzeile, Textfeld mit "
-                  "Regel- und Flavortext sowie Stärke/Widerstand bzw. Loyalität."),
-            ("b", ["Textflächen Dunkel/Hell: helle Schrift auf dunklem Grund oder umgekehrt.",
-                   "Deckkraft: wie stark das Bild durch das Textfeld scheint.",
-                   "Schwarzer Rand: klassischer schwarzer Kartenrand außen herum."]),
-            ("h", "Komplettes Bild"),
-            ("p", "Dein Bild ist die ganze Karte, ohne irgendetwas darüber. Für komplett eigene Kartendesigns."),
+        ("Display modes", "◧", [
+            ("h", "Replace image area only"),
+            ("p", "The original card frame stays, only the artwork in the image area is replaced. Looks like "
+                  "the real card with a new picture."),
+            ("h", "Full art with card text"),
+            ("p", "The image fills the whole card. On top, the program builds its own ornate frame: title bar "
+                  "with mana cost (with a crown on legendary cards), type line, text box with rules and flavor "
+                  "text, and power/toughness or loyalty."),
+            ("b", ["Text panels dark/light: light text on a dark background or the other way round.",
+                   "Opacity: how much the image shows through the text box.",
+                   "Black border: classic black card border around the edge."]),
+            ("h", "Complete image"),
+            ("p", "Your image is the whole card, with nothing on top. For fully custom card designs."),
         ]),
-        ("Umbenennen", "✎", [
-            ("p", "Rechts unter dem Kartennamen kann ein eigener Name eingetragen werden. Er erscheint groß in "
-                  "der Titelleiste; der Originalname steht mittig darunter in einem kleinen Wappen, damit die "
-                  "Karte eindeutig bleibt. Feld leeren stellt den Originalnamen wieder her."),
+        ("Renaming", "✎", [
+            ("p", "Below the card name on the right you can enter a custom name. It appears large in the title "
+                  "bar; the original name is shown centered below it in a small crest so the card stays "
+                  "identifiable. Clear the field to restore the original name."),
         ]),
-        ("Rückgängig", "↶", [
-            ("p", "Alle Bearbeitungen am Artwork lassen sich zurücknehmen: Verschieben, Zoom, Spiegeln, Drehen, "
-                  "Bild setzen oder entfernen, Darstellungsart, Rahmenoptionen und Umbenennen. Ein ganzer "
-                  "Zieh- oder Zoomvorgang zählt als ein Schritt."),
-            ("p", "Auch Änderungen an der Kartenliste sind umkehrbar: gelöschte Karten (auch „Alle“), "
-                  "hinzugefügte oder importierte Karten, Duplikate, Reihenfolge und Anzahl der Kopien."),
-            ("keys", [("Strg+Z", "Rückgängig"), ("Strg+Y / Strg+Umschalt+Z", "Wiederholen")]),
-            ("p", "Dafür gibt es auch die Buttons „Rückgängig“ und „Wiederholen“ über der Vorschau. Betrifft "
-                  "der Schritt eine andere Karte, wird diese automatisch ausgewählt."),
+        ("Undo", "↶", [
+            ("p", "Every edit can be undone: moving, zooming, flipping, rotating, setting or removing the image, "
+                  "display mode, frame options, renaming and the image area. A whole drag or zoom gesture "
+                  "counts as one step."),
+            ("p", "Changes to the card list can be undone as well: removed cards (also “All”), added or "
+                  "imported cards, duplicates, order and number of copies."),
+            ("keys", [("Ctrl+Z", "Undo"), ("Ctrl+Y / Ctrl+Shift+Z", "Redo")]),
+            ("p", "There are also “Undo” and “Redo” buttons above the preview. If a step concerns another "
+                  "card, that card is selected automatically."),
         ]),
-        ("PDF-Vorschau", "▤", [
-            ("p", "Der Umschalter „Bearbeiten | PDF-Vorschau“ über der Karte zeigt die Druckseiten genau so, "
-                  "wie sie im PDF landen: Papierformat, Anordnung, Beschnitt, Abstand, Schnittmarken und "
-                  "Schnittlinien."),
-            ("keys", [("◀ / ▶", "Seite wechseln (auch Mausrad oder Pfeiltasten)"),
-                      ("Klick auf Karte", "Karte auswählen und zurück in den Bearbeitungsmodus")]),
+        ("PDF preview", "▤", [
+            ("p", "The “Edit | PDF preview” switch above the card shows the printed pages exactly as they will "
+                  "appear in the PDF: paper size, layout, bleed, spacing, crop marks and cut lines."),
+            ("keys", [("◀ / ▶", "Change page (also mouse wheel or arrow keys)"),
+                      ("Click on a card", "Select the card and go back to editing")]),
         ]),
-        ("PDF-Export", "⎙", [
-            ("keys", [("Papier", "A4, Letter oder A3"),
-                      ("Beschnitt", "Verlängert jede Karte rundum um ein paar Millimeter, damit beim "
-                                    "Schneiden keine weißen Kanten bleiben. Empfohlen: 1 mm"),
-                      ("Abstand", "Freiraum zwischen den Karten. Bei 0 mm trennt ein Schnitt zwei Karten"),
-                      ("Schnittmarken", "Kurze schwarze Linien am Seitenrand, die die Schnittkanten zeigen"),
-                      ("Schnittlinien", "Linien quer über die ganze Seite, auch über die Bilder. Farbe "
-                                        "(Farbfeld anklicken) und Linienart frei wählbar"),
-                      ("Verlustfrei", "PNG statt JPEG: minimal schärfer, aber viel größere Datei")]),
-            ("tip", "Die Karten sind exakt 63 × 88 mm groß. Beim Drucken unbedingt „Tatsächliche Größe“ bzw. "
-                    "100 % wählen, nicht „An Seite anpassen“."),
+        ("PDF export", "⎙", [
+            ("keys", [("Paper", "A4, Letter or A3"),
+                      ("Bleed", "Extends every card by a few millimeters on all sides so no white edges "
+                                "remain after cutting. Recommended: 1 mm"),
+                      ("Spacing", "Gap between the cards. At 0 mm one cut separates two cards"),
+                      ("Crop marks", "Short black lines at the page edge that show where to cut"),
+                      ("Cut lines", "Lines across the whole page, also over the images. Color "
+                                    "(click the swatch) and line style are up to you"),
+                      ("Lossless", "PNG instead of JPEG: slightly sharper, but a much bigger file")]),
+            ("tip", "The cards are exactly 63 × 88 mm. When printing, always choose “Actual size” or 100 %, "
+                    "not “Fit to page”."),
         ]),
-        ("Sitzungen & Dateien", "💾", [
-            ("p", "Alles wird automatisch gespeichert, inklusive der eigenen Bilder. Beim Start öffnet sich die "
-                  "letzte Sitzung."),
-            ("keys", [("Strg+N", "Neue Sitzung (die alte bleibt gespeichert)"),
-                      ("Strg+O", "Sitzungen: öffnen, umbenennen, löschen"),
-                      ("Strg+S", "Als .mtgproxy-Datei exportieren (zum Weitergeben oder Sichern, mit Bildern)"),
-                      ("Datei öffnen", "Eine .mtgproxy-Datei als neue Sitzung laden")]),
-            ("h", "Ansicht"),
-            ("p", "Unter „Ansicht“ lässt sich die Schriftgröße der Oberfläche ändern und der Hinweis "
-                  "„PROXY – NOT FOR SALE“ auf den Karten ein- oder ausschalten."),
+        ("Sessions & files", "💾", [
+            ("p", "Everything is saved automatically, including your images. The last session opens on start."),
+            ("keys", [("Ctrl+N", "New session (the old one stays saved)"),
+                      ("Ctrl+O", "Sessions: open, rename, delete"),
+                      ("Ctrl+S", "Export as .mtgproxy file (to share or back up, including images)"),
+                      ("Open file", "Load a .mtgproxy file as a new session")]),
+            ("h", "View"),
+            ("p", "Under “View” you can change the font size of the interface and turn the "
+                  "“PROXY – NOT FOR SALE” note on the cards on or off."),
         ]),
-        ("Tastenkürzel", "⌨", [
-            ("keys", [("Strg+V", "Bild (oder Link) aus der Zwischenablage einfügen"),
-                      ("Strg+Z / Strg+Y", "Rückgängig / Wiederholen"),
-                      ("Strg+P", "PDF exportieren"),
-                      ("Strg+N / Strg+O / Strg+S", "Neue Sitzung / Sitzungen / als Datei exportieren"),
-                      ("Pfeiltasten", "Bild feinjustieren (Umschalt = größere Schritte), in der Vorschau blättern"),
-                      ("+ / −", "Bild zoomen (auf der Karte), Anzahl ändern (in der Liste)"),
-                      ("Entf", "Karte aus der Liste entfernen")]),
+        ("Keyboard shortcuts", "⌨", [
+            ("keys", [("Ctrl+V", "Paste an image (or link) from the clipboard"),
+                      ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
+                      ("Ctrl+P", "Export PDF"),
+                      ("Ctrl+N / Ctrl+O / Ctrl+S", "New session / Sessions / Export as file"),
+                      ("Arrow keys", "Fine-tune the image (Shift = bigger steps), turn pages in the preview"),
+                      ("+ / −", "Zoom the image (on the card), change quantity (in the list)"),
+                      ("Del", "Remove the card from the list")]),
         ]),
     ]
 
@@ -2054,7 +2184,7 @@ class App(BaseTk):
             return
         f = self.f * self.ui_scale
         d = self._help_win = tk.Toplevel(self)
-        d.title("Bedienung – MTG Proxy Builder")
+        d.title("User guide – MTG Proxy Builder")
         d.configure(bg="#1c1c1c")
         d.geometry(f"{int(900 * self.f)}x{int(640 * self.f)}")
         d.minsize(int(640 * self.f), int(420 * self.f))
@@ -2065,7 +2195,7 @@ class App(BaseTk):
         nav = tk.Frame(d, bg="#232327", width=int(220 * f))
         nav.pack(side="left", fill="y")
         nav.pack_propagate(False)
-        tk.Label(nav, text="Bedienung", bg="#232327", fg="#ffffff", font=("Segoe UI Semibold", round(15 * self.ui_scale)),
+        tk.Label(nav, text="User guide", bg="#232327", fg="#ffffff", font=("Segoe UI Semibold", round(15 * self.ui_scale)),
                  anchor="w", padx=int(18 * f), pady=int(14 * f)).pack(fill="x")
         body = tk.Frame(d, bg="#1c1c1c")
         body.pack(side="left", fill="both", expand=True)
@@ -2153,7 +2283,7 @@ class App(BaseTk):
         shot = self._grab_app()  # vor dem Öffnen des Dialogs, damit er nicht mit drauf ist
         f, s = self.f * self.ui_scale, self.ui_scale
         d = self._bug_win = tk.Toplevel(self)
-        d.title("Fehler melden – MTG Proxy Builder")
+        d.title("Report a bug – MTG Proxy Builder")
         d.configure(bg="#1c1c1c")
         d.geometry(f"{int(760 * self.f)}x{int(620 * self.f)}")
         d.minsize(int(560 * self.f), int(480 * self.f))
@@ -2165,43 +2295,43 @@ class App(BaseTk):
         side = tk.Frame(d, bg="#232327", width=int(220 * f))
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
-        tk.Label(side, text="Fehler melden", bg="#232327", fg="#ffffff", anchor="w",
+        tk.Label(side, text="Report a bug", bg="#232327", fg="#ffffff", anchor="w",
                  font=("Segoe UI Semibold", round(15 * s)), padx=int(18 * f), pady=int(14 * f)).pack(fill="x")
         tk.Label(side, justify="left", anchor="nw", bg="#232327", fg="#bdbdbd", wraplength=int(185 * f),
                  font=("Segoe UI", round(10 * s)), padx=int(18 * f),
-                 text="So funktioniert's:\n\n1. Problem beschreiben.\n\n2. „Auf GitHub melden“ öffnet im "
-                      "Browser ein fertig ausgefülltes Ticket.\n\n3. Der Screenshot liegt in der Zwischenablage: "
-                      "im Ticket mit Strg+V einfügen.\n\n4. Auf „Create“ klicken.\n\nDafür brauchst du ein "
-                      "(kostenloses) GitHub-Konto.").pack(fill="both", expand=True)
+                 text="How it works:\n\n1. Describe the problem.\n\n2. “Report on GitHub” opens a "
+                      "pre-filled issue in your browser.\n\n3. The screenshot is in your clipboard: "
+                      "paste it into the issue with Ctrl+V.\n\n4. Click “Create”.\n\nYou need a "
+                      "(free) GitHub account for this.").pack(fill="both", expand=True)
         tk.Label(side, text=f"Version {core.APP_VERSION}", bg="#232327", fg="#777777", anchor="w",
                  font=("Segoe UI", round(9 * s)), padx=int(18 * f), pady=int(10 * f)).pack(fill="x")
 
         body = ttk.Frame(d, padding=(int(26 * f), int(20 * f)))
         body.pack(side="left", fill="both", expand=True)
-        ttk.Label(body, text="Titel", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(body, text="Title", style="Section.TLabel").pack(anchor="w")
         title_var = tk.StringVar()
         te = ttk.Entry(body, textvariable=title_var, font=self.F["bodybig"])
         te.pack(fill="x", pady=(4, 14), ipady=2)
-        ttk.Label(body, text="Beschreibung", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(body, text="Was hast du gemacht, was ist passiert, was hättest du erwartet?",
+        ttk.Label(body, text="Description", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(body, text="What did you do, what happened, what did you expect?",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
         txt = tk.Text(body, height=10, wrap="word", bg="#2b2b30", fg="#ececec", insertbackground="#ffffff",
                       relief="flat", font=("Segoe UI", round(11 * s)), padx=10, pady=8,
                       highlightthickness=1, highlightbackground="#3a3a3f", highlightcolor=ACCENT)
         txt.pack(fill="both", expand=True)
         shot_var = tk.BooleanVar(value=shot is not None)
-        cb = ttk.Checkbutton(body, text="Screenshot des Programmfensters mitschicken", variable=shot_var)
+        cb = ttk.Checkbutton(body, text="Attach a screenshot of the program window", variable=shot_var)
         cb.pack(anchor="w", pady=(12, 0))
         if shot is None:
             cb.state(["disabled"])
         else:
-            Tooltip(cb, "Ein Bild nur von diesem Programmfenster (nicht vom restlichen Bildschirm). Es wird "
-                        "gespeichert und in die Zwischenablage gelegt, damit du es im Ticket mit Strg+V einfügst.")
+            Tooltip(cb, "An image of this program window only (not the rest of your screen). It is "
+                        "saved and put into the clipboard so you can paste it into the issue with Ctrl+V.")
         info_var = tk.BooleanVar(value=True)
-        w = ttk.Checkbutton(body, text="Technische Infos anhängen (Version, Windows, Anzahl Karten)",
+        w = ttk.Checkbutton(body, text="Attach technical info (version, Windows, number of cards)",
                             variable=info_var)
         w.pack(anchor="w", pady=(4, 0))
-        Tooltip(w, "Hilft beim Nachstellen des Fehlers. Enthält keine persönlichen Daten.")
+        Tooltip(w, "Helps to reproduce the bug. Contains no personal data.")
         bf = ttk.Frame(body)
         bf.pack(fill="x", pady=(16, 0))
 
@@ -2209,36 +2339,36 @@ class App(BaseTk):
             title = title_var.get().strip()
             desc = txt.get("1.0", "end").strip()
             if not title or not desc:
-                messagebox.showinfo("Fehler melden", "Bitte Titel und Beschreibung ausfüllen.", parent=d)
+                messagebox.showinfo("Report a bug", "Please fill in title and description.", parent=d)
                 return
             parts = [desc]
             shot_path = None
             if shot is not None and shot_var.get():
                 shot_path = self._save_bug_shot(shot)
                 ok = copy_image_to_clipboard(shot)
-                parts.append("### Screenshot\n" + ("_(Bitte hier mit Strg+V einfügen – er liegt in der "
-                                                    "Zwischenablage.)_" if ok else
-                                                    f"_(Bitte die Datei hier hineinziehen: {os.path.basename(shot_path)})_"))
+                parts.append("### Screenshot\n" + ("_(Please paste it here with Ctrl+V – it is in your "
+                                                    "clipboard.)_" if ok else
+                                                    f"_(Please drag the file in here: {os.path.basename(shot_path)})_"))
             if info_var.get():
                 import platform
-                parts.append("### Technische Infos\n"
+                parts.append("### Technical info\n"
                              f"- Version: {core.APP_VERSION}\n- Windows: {platform.release()} "
-                             f"({platform.version()})\n- Karten in der Liste: {len(self.entries)}\n"
-                             f"- Modus der gewählten Karte: {self.cur.mode if self.cur else '–'}")
+                             f"({platform.version()})\n- Cards in the list: {len(self.entries)}\n"
+                             f"- Mode of the selected card: {self.cur.mode if self.cur else '–'}")
             import urllib.parse
             body_txt = "\n\n".join(parts)
             q = urllib.parse.urlencode({"title": title, "body": body_txt[:6000], "labels": "bug"})
             webbrowser.open(f"https://github.com/{core.GITHUB_REPO}/issues/new?{q}")
             d.destroy()
-            msg = "Das Ticket ist im Browser geöffnet. Prüfen und auf „Create“ klicken."
+            msg = "The issue is open in your browser. Check it and click “Create”."
             if shot_path:
-                msg += ("\n\nDer Screenshot liegt in der Zwischenablage (Strg+V im Ticket) und ist "
-                        f"gespeichert unter:\n{shot_path}")
-            messagebox.showinfo("Fehler melden", msg, parent=self)
+                msg += ("\n\nThe screenshot is in your clipboard (Ctrl+V in the issue) and "
+                        f"saved at:\n{shot_path}")
+            messagebox.showinfo("Report a bug", msg, parent=self)
 
-        ttk.Button(bf, text="Auf GitHub melden", style="Accent.TButton", command=send).pack(side="right",
+        ttk.Button(bf, text="Report on GitHub", style="Accent.TButton", command=send).pack(side="right",
                                                                                          ipadx=10, ipady=3)
-        ttk.Button(bf, text="Abbrechen", command=d.destroy).pack(side="right", padx=8)
+        ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="right", padx=8)
         d.bind("<Escape>", lambda e: d.destroy())
         te.focus_set()
 

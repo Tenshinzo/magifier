@@ -65,11 +65,11 @@ def _api_get(url: str, params: dict | None = None) -> dict:
     try:
         r = _session.get(url, params=params, timeout=20)
     except requests.RequestException as e:
-        raise ScryfallError(f"Netzwerkfehler: {e}") from e
+        raise ScryfallError(f"Network error: {e}") from e
     try:
         data = r.json()
     except ValueError:
-        raise ScryfallError(f"Ungültige Antwort von Scryfall (HTTP {r.status_code})")
+        raise ScryfallError(f"Invalid response from Scryfall (HTTP {r.status_code})")
     if r.status_code != 200 or data.get("object") == "error":
         raise ScryfallError(data.get("details") or f"HTTP {r.status_code}")
     return data
@@ -79,7 +79,7 @@ def resolve_card(query: str) -> dict:
     """Akzeptiert Scryfall-Links, API-Links, 'set/nummer' oder Kartennamen."""
     q = query.strip()
     if not q:
-        raise ScryfallError("Leere Eingabe")
+        raise ScryfallError("Empty input")
 
     if "scryfall.com" in q:
         u = urllib.parse.urlparse(q if "://" in q else "https://" + q)
@@ -95,7 +95,7 @@ def resolve_card(query: str) -> dict:
                 except ScryfallError:
                     pass
             return _api_get(path)
-        raise ScryfallError("Link nicht erkannt. Erwartet z. B. https://scryfall.com/card/m21/1/...")
+        raise ScryfallError("Link not recognized. Expected e.g. https://scryfall.com/card/m21/1/...")
 
     m = re.fullmatch(r"([A-Za-z0-9]{2,6})\s*[/ #]\s*([0-9A-Za-z★\-]+)", q)
     if m:
@@ -115,7 +115,7 @@ def card_faces(card: dict) -> list[dict]:
         if f.get("image_uris"):
             faces.append({"name": f.get("name", card["name"]), "image_uris": f["image_uris"], "face": i})
     if not faces:
-        raise ScryfallError("Für diese Karte gibt es kein Bild auf Scryfall.")
+        raise ScryfallError("Scryfall has no image for this card.")
     return faces
 
 
@@ -131,7 +131,7 @@ def download_image(url: str, path: str) -> str:
         r = _session.get(url, timeout=60)
         r.raise_for_status()
     except requests.RequestException as e:
-        raise ScryfallError(f"Bild-Download fehlgeschlagen: {e}") from e
+        raise ScryfallError(f"Image download failed: {e}") from e
     img = Image.open(io.BytesIO(r.content))
     img.save(path, "PNG")
     return path
@@ -163,6 +163,8 @@ class CardEntry:
     frame_style: str = "dark"  # "dark" | "light"
     plate_alpha: int = 170
     border: bool = True
+    auto_box: list = field(default_factory=list)  # automatisch erkanntes Bildfeld (für „Zurücksetzen“)
+    auto_windows: list = field(default_factory=list)
     _base_cache: Image.Image | None = field(default=None, repr=False, compare=False)
     _base_scaled: dict | None = field(default=None, repr=False, compare=False)
     _art_cache: Image.Image | None = field(default=None, repr=False, compare=False)
@@ -345,13 +347,17 @@ def _detect_box(full_path: str, crop_path: str, split: bool = False) -> tuple:
     best = None
     for rot in (0, 90, 270):
         crop = crop0 if rot == 0 else crop0.rotate(rot, expand=True)
+        if rot == 0 and crop.width >= W and crop.height < H:
+            # Extended Art: der Crop ist so breit wie die ganze Karte → auf Kartenbreite bringen
+            crop = crop.resize((W - 2, max(1, round(crop.height * (W - 2) / crop.width))), Image.LANCZOS)
         if crop.width >= W or crop.height >= H:
             continue
         err, x, y = _match_crop(full, crop)
         if best is None or err < best[0]:
             best = (err, x, y, crop.width, crop.height)
-    if best is None:
-        raise ValueError("art_crop passt nicht ins Kartenbild")
+    # Ohne gute Übereinstimmung lieber das Standard-Bildfeld als ein falsches (z. B. gedrehter Zufallstreffer)
+    if best is None or best[0] > 20:
+        raise ValueError("art crop does not match the card image")
     _, x, y, cw, ch = best
 
     A = np.asarray(rgb, dtype=np.float32)
@@ -425,6 +431,7 @@ def apply_replacement(entry: CardEntry, n: CardEntry):
     entry.image_path, entry.set_code, entry.number = n.image_path, n.set_code, n.number
     entry.scryfall_uri, entry.art_box, entry.info = n.scryfall_uri, n.art_box, n.info
     entry.art_windows = n.art_windows
+    entry.auto_box, entry.auto_windows = n.auto_box, n.auto_windows
     entry._base_cache = None
     entry._base_scaled = None
 
@@ -457,6 +464,7 @@ def entries_from_card(card: dict) -> list[CardEntry]:
             e.art_box, e.art_windows = detect_art_box(png, crop, split=card.get("layout") == "split")
         except Exception:
             pass  # Standard-Box bleibt
+        e.auto_box, e.auto_windows = list(e.art_box), [list(w) for w in e.art_windows]
         out.append(e)
     return out
 
@@ -672,14 +680,14 @@ def layout(page: str, bleed_mm: float, gap_mm: float):
     return max(cols, 0), max(rows, 0), pw_mm, ph_mm, cw, ch
 
 
-CUT_STYLES = {"solid": "Durchgehend", "dashed": "Gestrichelt", "dotted": "Punktiert"}
+CUT_STYLES = {"solid": "Solid", "dashed": "Dashed", "dotted": "Dotted"}
 
 
 def page_plan(entries: list[CardEntry], page: str, bleed_mm: float, gap_mm: float) -> dict:
     """Seitenaufteilung: je Seite eine Liste (Karte, x_mm, y_mm von oben) der Kartenecke inkl. Beschnitt."""
     cols, rows, pw_mm, ph_mm, cw, ch = layout(page, bleed_mm, gap_mm)
     if cols < 1 or rows < 1:
-        raise ValueError("Mit diesen Einstellungen passt keine Karte auf die Seite.")
+        raise ValueError("With these settings no card fits on the page.")
     per = cols * rows
     x0 = (pw_mm - (cols * cw + (cols - 1) * gap_mm)) / 2
     y0 = (ph_mm - (rows * ch + (rows - 1) * gap_mm)) / 2
@@ -749,7 +757,7 @@ def export_pdf(entries: list[CardEntry], path: str, page: str = "A4", bleed_mm: 
                cut_style: str = "dashed") -> int:
     plan = page_plan(entries, page, bleed_mm, gap_mm)
     if not plan["pages"]:
-        raise ValueError("Keine Karten zum Exportieren.")
+        raise ValueError("No cards to export.")
     ph_mm, cw, ch = plan["ph"], plan["cw"], plan["ch"]
     total = sum(len(p) for p in plan["pages"])
 
@@ -861,7 +869,7 @@ def render_page_preview(entries: list[CardEntry], page: str, bleed_mm: float, ga
 # --------------------------------------------------------------------------- #
 # Deck-Import (Moxfield, Archidekt, Textlisten)
 # --------------------------------------------------------------------------- #
-BOARD_LABELS = {"commander": "Commander", "main": "Hauptdeck", "side": "Sideboard", "maybe": "Maybeboard"}
+BOARD_LABELS = {"commander": "Commander", "main": "Main deck", "side": "Sideboard", "maybe": "Maybeboard"}
 BASIC_LANDS = {"Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes",
                "Snow-Covered Plains", "Snow-Covered Island", "Snow-Covered Swamp",
                "Snow-Covered Mountain", "Snow-Covered Forest"}
@@ -888,16 +896,16 @@ def _plain_get(url: str) -> dict:
             r = _session.get(url, timeout=30)
         except requests.RequestException as e:
             if attempt == 2:
-                raise ScryfallError(f"Netzwerkfehler: {e}") from e
+                raise ScryfallError(f"Network error: {e}") from e
             time.sleep(1.5 * (attempt + 1))
             continue
         if r.status_code < 500:
             break
         time.sleep(1.5 * (attempt + 1))
     if r.status_code == 404:
-        raise ScryfallError("Deck nicht gefunden (privat oder gelöscht?).")
+        raise ScryfallError("Deck not found (private or deleted?).")
     if r.status_code != 200:
-        raise ScryfallError(f"Deck konnte nicht geladen werden (HTTP {r.status_code}).")
+        raise ScryfallError(f"Deck could not be loaded (HTTP {r.status_code}).")
     return r.json()
 
 
@@ -917,7 +925,7 @@ def fetch_deck(url: str) -> tuple[str, list[DeckLine]]:
                 c = item.get("card") or {}
                 lines.append(DeckLine(int(item.get("quantity", 1)), c.get("name", "?"), target,
                                       c.get("scryfall_id"), c.get("set"), c.get("cn")))
-        return j.get("name", "Moxfield-Deck"), lines
+        return j.get("name", "Moxfield deck"), lines
 
     m = re.search(r"archidekt\.com/(?:api/)?decks/(\d+)", url)
     if m:
@@ -941,9 +949,9 @@ def fetch_deck(url: str) -> tuple[str, list[DeckLine]]:
             name = (c.get("oracleCard") or {}).get("name") or c.get("displayName") or "?"
             lines.append(DeckLine(int(item.get("quantity", 1)), name, board, c.get("uid"),
                                   ed.get("editioncode"), c.get("collectorNumber")))
-        return j.get("name", "Archidekt-Deck"), lines
+        return j.get("name", "Archidekt deck"), lines
 
-    raise ScryfallError("Nur Links von moxfield.com/decks/… oder archidekt.com/decks/… werden unterstützt.")
+    raise ScryfallError("Only links from moxfield.com/decks/… or archidekt.com/decks/… are supported.")
 
 
 _LINE_RE = re.compile(
@@ -989,7 +997,7 @@ def fetch_collection(lines: list[DeckLine]) -> list[tuple[DeckLine, dict | None]
                               timeout=60)
             data = r.json()
         except (requests.RequestException, ValueError) as e:
-            raise ScryfallError(f"Scryfall-Fehler: {e}") from e
+            raise ScryfallError(f"Scryfall error: {e}") from e
         if r.status_code != 200:
             raise ScryfallError(data.get("details", f"HTTP {r.status_code}"))
         found = data.get("data", [])
@@ -1009,7 +1017,7 @@ def entries_from_lines(lines: list[DeckLine], include_backs: bool = True, progre
                        ) -> tuple[list[CardEntry], list[str]]:
     """Lädt Bilder parallel und erzeugt Einträge in Deck-Reihenfolge."""
     resolved = fetch_collection(lines)
-    errors = [f"{l.name}: nicht gefunden" for l, c in resolved if c is None]
+    errors = [f"{l.name}: not found" for l, c in resolved if c is None]
     jobs = [(l, c) for l, c in resolved if c is not None]
     done = [0]
     lock = threading.Lock()
