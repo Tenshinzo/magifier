@@ -327,6 +327,9 @@ class App(BaseTk):
         ttk.Button(lb, text="Duplicate", command=self.duplicate).pack(side="left")
         ttk.Button(lb, text="Remove", command=self.remove_card).pack(side="left", padx=4)
         ttk.Button(lb, text="All", command=self.clear_all).pack(side="right")
+        tb = ttk.Button(left, text="Generate Token…", command=self.token_dialog)
+        tb.pack(fill="x", pady=(6, 0))
+        Tooltip(tb, "Create your own token card: name, colors, type, power/toughness and rules text.")
 
         # Rechts: Inspektor
         right = self._card(body, padding=14)
@@ -499,6 +502,10 @@ class App(BaseTk):
         self.i_link.pack(anchor="w")
         self.i_link.bind("<Button-1>", lambda e: self.cur and self.cur.scryfall_uri and
                          webbrowser.open(self.cur.scryfall_uri))
+        self.w_prints = ttk.Button(p, text="Change printing…", command=self.printing_dialog)
+        self.w_prints.pack(fill="x", pady=(8, 0))
+        Tooltip(self.w_prints, "Pick another printing (set / artwork) of this card as the base.\n"
+                               "Your artwork and settings are kept.")
         self.rename_hint = ttk.Label(p, text="Custom card name (the original is shown small below)",
                                      style="Muted.TLabel", wraplength=int(270 * self.f * self.ui_scale))
         self.rename_hint.pack(anchor="w", pady=(10, 2))
@@ -814,6 +821,9 @@ class App(BaseTk):
             self.i_sub.config(text=" · ".join(x for x in (f"{e.set_code.upper()} #{e.number}" if e.set_code else "",
                                                            board) if x))
             self.i_link.config(text="View on Scryfall ↗" if e.scryfall_uri else "")
+            is_tok = bool(e.info.get("custom_token"))
+            self.w_prints.config(text="Edit token…" if is_tok else "Change printing…")
+            self.w_prints.state(["!disabled"] if is_tok or e.set_code else ["disabled"])
             self.art_lbl.config(text=os.path.basename(e.custom_art) if e.custom_art
                                 else "No custom image yet. Tip: drop an image directly onto the card.")
             self.mode.set(e.mode)
@@ -830,6 +840,8 @@ class App(BaseTk):
             self._setting_name = False
             self.i_sub.config(text="")
             self.i_link.config(text="")
+            self.w_prints.config(text="Change printing…")
+            self.w_prints.state(["disabled"])
             self.art_lbl.config(text="")
             self.copies_lbl.config(text="–")
         if e and e.custom_art and e.mode == "frame":
@@ -1237,7 +1249,7 @@ class App(BaseTk):
 
     def _ensure_regular(self, e):
         """Full-Art-/randlose Drucke im Modus „Nur Bildfeld“ gegen einen normalen Druck tauschen."""
-        if not (e.custom_art and e.mode == "box" and e.info.get("special")):
+        if not (e.custom_art and e.mode == "box" and e.info.get("special")) or e.info.get("user_print"):
             return
         old = f"{e.set_code.upper()} #{e.number}"
 
@@ -1574,6 +1586,211 @@ class App(BaseTk):
             self.entries.clear()
             self._refresh_list()
 
+    def _replace_entry(self, old: CardEntry, new: CardEntry) -> bool:
+        i = next((k for k, x in enumerate(self.entries) if x is old), None)
+        if i is None:
+            return False
+        self._push_list()
+        self.entries[i] = new
+        self._refresh_list(i)
+        return True
+
+    # ---- Anderer Druck
+    def printing_dialog(self):
+        e = self.cur
+        if not e:
+            return
+        if e.info.get("custom_token"):
+            self.token_dialog(e)
+            return
+        if not e.set_code:
+            return
+
+        def done(res, err):
+            if err or not res:
+                self._busy_off("Could not load printings.")
+                messagebox.showerror("Change printing", str(err or "No printings found."))
+                return
+            self._busy_off(f"{len(res)} printings of {e.name}.")
+            self._show_prints(e, res)
+
+        self.run_bg(lambda: core.fetch_prints(e), done, f"Loading printings of {e.name}…")
+
+    def _show_prints(self, e: CardEntry, cards: list):
+        d, fr = self._dialog("Change printing", 900, 680)
+        ttk.Label(fr, text=f"Printings of {e.name}", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(fr, text=f"{len(cards)} printings, newest first. Click one to use it as the base – "
+                           "your artwork and settings are kept.", style="Muted.TLabel").pack(anchor="w", pady=(4, 8))
+        fv = tk.StringVar()
+        frow = ttk.Frame(fr)
+        frow.pack(fill="x")
+        ttk.Label(frow, text="Filter:", style="Muted.TLabel").pack(side="left", padx=(0, 6))
+        fent = ttk.Entry(frow, textvariable=fv, font=self.F["body"])
+        fent.pack(side="left", fill="x", expand=True)
+        fent.focus_set()
+
+        outer = ttk.Frame(fr)
+        outer.pack(fill="both", expand=True, pady=(10, 0))
+        cv = tk.Canvas(outer, highlightthickness=0, bg=BG)
+        sb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        cv.pack(side="left", fill="both", expand=True)
+        grid = tk.Frame(cv, bg=BG)
+        cv.create_window((0, 0), window=grid, anchor="nw")
+        grid.bind("<Configure>", lambda ev: cv.configure(scrollregion=cv.bbox("all")))
+        d.bind("<MouseWheel>", lambda ev: cv.yview_scroll(int(-ev.delta / 120) * 2, "units"))
+
+        tw, th = int(146 * self.f), int(204 * self.f)
+        blank = ImageTk.PhotoImage(Image.new("RGB", (tw, th), (40, 40, 40)))
+        d._imgs = [blank]
+        face = e.info.get("face_index", 0) or 0
+        cur_key = (e.set_code.lower(), e.number)
+        cells = []
+
+        def tag(c):
+            fe = set(c.get("frame_effects") or [])
+            for cond, t in ((c.get("border_color") == "borderless", "Borderless"), (c.get("full_art"), "Full art"),
+                            ("extendedart" in fe, "Extended art"), ("showcase" in fe, "Showcase"),
+                            (c.get("promo"), "Promo")):
+                if cond:
+                    return t
+            return ""
+
+        def pick(card):
+            d.destroy()
+
+            def done(res, err):
+                if err:
+                    self._busy_off("Could not load this printing.")
+                    messagebox.showerror("Change printing", str(err))
+                    return
+                if self._replace_entry(e, res):
+                    self._busy_off(f"Now using {res.set_code.upper()} #{res.number}.")
+                else:
+                    self._busy_off()
+
+            self.run_bg(lambda: core.entry_from_print(card, e), done, "Loading printing…")
+
+        for c in cards:
+            is_cur = (c.get("set", ""), c.get("collector_number", "")) == cur_key
+            cell = tk.Frame(grid, bg=ACCENT if is_cur else BG, padx=3, pady=3, cursor="hand2")
+            img = tk.Label(cell, image=blank, bg=BG, bd=0)
+            img.pack()
+            t = tag(c)
+            txt = f"{c.get('set', '').upper()} #{c.get('collector_number', '')} · {c.get('released_at', '')[:4]}"
+            sub = (c.get("set_name", "")[:24] + (f"\n{t}" if t else ""))
+            tk.Label(cell, text=txt, bg=BG, fg="#eaeaea", font=self.F["muted"]).pack(fill="x")
+            tk.Label(cell, text=sub, bg=BG, fg=MUTED, font=self.F["muted"], justify="center",
+                     wraplength=tw).pack(fill="x")
+            for w in (cell, *cell.winfo_children()):
+                w.bind("<Button-1>", lambda ev, c=c: pick(c))
+            key = " ".join((c.get("set", ""), c.get("set_name", ""), c.get("collector_number", ""),
+                            c.get("released_at", ""), t)).lower()
+            cells.append((cell, img, c, key))
+
+        cols = 5
+
+        def layout(*_):
+            q = fv.get().strip().lower()
+            n = 0
+            for cell, _, _, key in cells:
+                if q and q not in key:
+                    cell.grid_remove()
+                else:
+                    cell.grid(row=n // cols, column=n % cols, padx=4, pady=4, sticky="n")
+                    n += 1
+            cv.yview_moveto(0)
+
+        fv.trace_add("write", layout)
+        layout()
+
+        def load(card, lbl):
+            try:
+                p = core.print_thumb(card, face)
+                im = Image.open(p).convert("RGB").resize((tw, th), Image.LANCZOS)
+            except Exception:  # noqa: BLE001
+                return
+
+            def put():
+                if lbl.winfo_exists():
+                    ph = ImageTk.PhotoImage(im)
+                    d._imgs.append(ph)
+                    lbl.config(image=ph)
+            self.after(0, put)
+
+        from concurrent.futures import ThreadPoolExecutor
+        pool = ThreadPoolExecutor(max_workers=6)
+        for _, lbl, c, _ in cells:
+            pool.submit(load, c, lbl)
+        pool.shutdown(wait=False)
+        ttk.Button(fr, text="Cancel", command=d.destroy).pack(side="right", pady=(10, 0))
+
+    # ---- Eigener Token
+    def token_dialog(self, old: CardEntry | None = None):
+        inf = old.info if old else {}
+        d, fr = self._dialog("Edit token" if old else "Generate token", 560, 560)
+        ttk.Label(fr, text="Edit token" if old else "Generate token", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(fr, text="Your own token card. Add artwork afterwards like on any other card.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(4, 10))
+        g = ttk.Frame(fr)
+        g.pack(fill="x")
+        g.columnconfigure(1, weight=1)
+        name = tk.StringVar(value=inf.get("name", "Soldier"))
+        tline = tk.StringVar(value=inf.get("type_line", "Token Creature — Soldier"))
+        pw = tk.StringVar(value=inf.get("power") or ("" if old else "1"))
+        tg = tk.StringVar(value=inf.get("toughness") or ("" if old else "1"))
+        ttk.Label(g, text="Name").grid(row=0, column=0, sticky="w", pady=4)
+        ent = ttk.Entry(g, textvariable=name, font=self.F["body"])
+        ent.grid(row=0, column=1, sticky="ew", pady=4)
+        ttk.Label(g, text="Type line").grid(row=1, column=0, sticky="w", pady=4, padx=(0, 12))
+        ttk.Entry(g, textvariable=tline, font=self.F["body"]).grid(row=1, column=1, sticky="ew", pady=4)
+        ttk.Label(g, text="Colors").grid(row=2, column=0, sticky="w", pady=4)
+        cf = ttk.Frame(g)
+        cf.grid(row=2, column=1, sticky="w", pady=4)
+        cols = {}
+        for c, lbl in zip(core.TOKEN_COLORS, ("White", "Blue", "Black", "Red", "Green")):
+            cols[c] = tk.BooleanVar(value=c in (inf.get("colors") or ([] if old else ["W"])))
+            ttk.Checkbutton(cf, text=lbl, variable=cols[c]).pack(side="left", padx=(0, 8))
+        ttk.Label(g, text="Power / Toughness").grid(row=3, column=0, sticky="w", pady=4, padx=(0, 12))
+        pf = ttk.Frame(g)
+        pf.grid(row=3, column=1, sticky="w", pady=4)
+        ttk.Entry(pf, textvariable=pw, width=5, font=self.F["body"]).pack(side="left")
+        ttk.Label(pf, text=" / ").pack(side="left")
+        ttk.Entry(pf, textvariable=tg, width=5, font=self.F["body"]).pack(side="left")
+        ttk.Label(pf, text="  (leave empty for non-creatures)", style="Muted.TLabel").pack(side="left")
+        ttk.Label(fr, text="Rules text", style="Muted.TLabel").pack(anchor="w", pady=(10, 4))
+        txt = tk.Text(fr, wrap="word", height=6, font=self.F["body"], bg="#2b2b2b", fg="#eaeaea",
+                      insertbackground="#ffffff", relief="flat", padx=8, pady=8)
+        txt.pack(fill="both", expand=True)
+        txt.insert("1.0", inf.get("oracle_text", "" if old else "Vigilance"))
+        ttk.Label(fr, text="Mana symbols like {T} or {W} are drawn as symbols.",
+                  style="Muted.TLabel").pack(anchor="w", pady=(4, 0))
+        ent.focus_set()
+        bf = ttk.Frame(fr)
+        bf.pack(fill="x", pady=(12, 0))
+
+        def ok():
+            args = (name.get(), [c for c, v in cols.items() if v.get()], tline.get(), pw.get(), tg.get(),
+                    txt.get("1.0", "end"))
+            d.destroy()
+
+            def done(res, err):
+                if err:
+                    self._busy_off("Could not create the token.")
+                    messagebox.showerror("Token", str(err))
+                    return
+                if old:
+                    self._replace_entry(old, res)
+                else:
+                    self._add_entries([res])
+                self._busy_off(f"Token “{res.name}” {'updated' if old else 'added'}.")
+
+            self.run_bg(lambda: core.make_token(*args, old=old), done, "Creating token…")
+
+        ttk.Button(bf, text="Save" if old else "Create", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="right", padx=8)
+
     # ================================================================== Import
     def _add_from_entry(self):
         text = self._entry_value()
@@ -1691,7 +1908,7 @@ class App(BaseTk):
         ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="right", padx=8)
 
     def deck_dialog(self, url: str = ""):
-        d, fr = self._dialog("Import deck", 600, 430)
+        d, fr = self._dialog("Import deck", 600, 460)
         ttk.Label(fr, text="Import deck", style="Section.TLabel").pack(anchor="w")
         ttk.Label(fr, text="Link to a public deck on Moxfield or Archidekt.",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 10))
@@ -1713,9 +1930,13 @@ class App(BaseTk):
         ttk.Label(right, text="Options", style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
         backs = tk.BooleanVar(value=True)
         nobasics = tk.BooleanVar(value=False)
+        tokens = tk.BooleanVar(value=False)
         replace = tk.BooleanVar(value=False)
         ttk.Checkbutton(right, text="Back faces of double-faced cards", variable=backs).pack(anchor="w")
         ttk.Checkbutton(right, text="Skip basic lands", variable=nobasics).pack(anchor="w")
+        tcb = ttk.Checkbutton(right, text="Include tokens", variable=tokens)
+        tcb.pack(anchor="w")
+        Tooltip(tcb, "Also adds the tokens the imported cards create (one of each, at the end of the list).")
         ttk.Checkbutton(right, text="Replace current list", variable=replace).pack(anchor="w")
 
         bf = ttk.Frame(fr)
@@ -1729,13 +1950,13 @@ class App(BaseTk):
                 return
             sel = {k for k, v in boards.items() if v.get()}
             d.destroy()
-            self.import_deck(link, sel, backs.get(), nobasics.get(), replace.get())
+            self.import_deck(link, sel, backs.get(), nobasics.get(), replace.get(), tokens.get())
 
         ent.bind("<Return>", lambda e: ok())
         ttk.Button(bf, text="Import", style="Accent.TButton", command=ok).pack(side="right")
         ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="right", padx=8)
 
-    def import_deck(self, url, boards, backs, nobasics, replace):
+    def import_deck(self, url, boards, backs, nobasics, replace, tokens=False):
         def job():
             name, lines = core.fetch_deck(url)
             lines = [l for l in lines if l.board in boards]
@@ -1746,7 +1967,7 @@ class App(BaseTk):
             if not lines:
                 raise core.ScryfallError("There are no cards in the selected sections.")
             self.after(0, lambda: self.set_status(f"“{name}”: loading {len(lines)} cards…"))
-            es, errs = core.entries_from_lines(lines, include_backs=backs,
+            es, errs = core.entries_from_lines(lines, include_backs=backs, include_tokens=tokens,
                                                progress=lambda dn, t: self._progress(dn, t, f"“{name}”: card"))
             return name, es, errs
 
@@ -2076,7 +2297,12 @@ class App(BaseTk):
                   "lists exported from other programs."),
             ("h", "Import deck…"),
             ("p", "Same as a deck link in the input field, but with its own dialog. With “Replace current "
-                  "list” the list is replaced, otherwise the cards are added."),
+                  "list” the list is replaced, otherwise the cards are added. “Include tokens” also adds "
+                  "every token the deck's cards create, once each, at the end of the list (section “Tokens”)."),
+            ("h", "Change printing…"),
+            ("p", "Most cards exist in many printings. Select a card and click “Change printing…” under its "
+                  "name to see all printings as pictures (filter by set name, code or year) and pick the one "
+                  "you want as the base. Your artwork, name and settings are kept; Ctrl+Z undoes the change."),
             ("tip", "Double-faced cards are automatically added as two cards (front and back)."),
         ]),
         ("Card list", "☰", [
@@ -2087,7 +2313,10 @@ class App(BaseTk):
                       ("Duplicate", "Copy of the card, e.g. for a second artwork"),
                       ("Remove / Del", "Delete the selected card"),
                       ("All", "Clear the list"),
-                      ("+ / −", "Change the number of copies (also on the right under “Copies”)")]),
+                      ("+ / −", "Change the number of copies (also on the right under “Copies”)"),
+                      ("Generate Token…", "Create your own token: name, colors, type line, power/toughness "
+                                          "and rules text. Edit it later with “Edit token…” on the right")]),
+            ("tip", "A generated token uses the full-art frame. Drop your own image onto it like on any card."),
         ]),
         ("Your artwork", "🖼", [
             ("p", "How to put an image on a card:"),

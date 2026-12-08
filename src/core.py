@@ -470,6 +470,91 @@ def entries_from_card(card: dict) -> list[CardEntry]:
 
 
 # --------------------------------------------------------------------------- #
+# Andere Drucke einer Karte, eigene Tokens
+# --------------------------------------------------------------------------- #
+def fetch_prints(entry: CardEntry, limit: int = 600) -> list[dict]:
+    """Alle Drucke (Papier) derselben Karte, neueste zuerst."""
+    card = resolve_card(f"https://scryfall.com/card/{entry.set_code}/{entry.number}")
+    oid = card.get("oracle_id") or ((card.get("card_faces") or [{}])[0].get("oracle_id"))
+    if oid:
+        url, params = f"{API}/cards/search", {"q": f"oracleid:{oid} game:paper", "unique": "prints",
+                                               "order": "released", "dir": "desc"}
+    else:
+        url, params = card["prints_search_uri"], None
+    out = []
+    while url and len(out) < limit:
+        try:
+            data = _api_get(url, params)
+        except ScryfallError:
+            if out:
+                break
+            if params:  # z. B. nur digital gedruckt: ohne Filter erneut
+                url, params = card["prints_search_uri"], None
+                continue
+            raise
+        out.extend(data.get("data", []))
+        url, params = (data.get("next_page") if data.get("has_more") else None), None
+    return out
+
+
+def print_thumb(card: dict, face_index: int = 0) -> str:
+    """Kleines Vorschaubild eines Drucks (gecacht)."""
+    faces = card_faces(card)
+    f = faces[min(face_index, len(faces) - 1)]
+    return download_image(f["image_uris"]["small"], _cache_name(card, f["face"], "small"))
+
+
+def entry_from_print(card: dict, old: CardEntry) -> CardEntry:
+    """Neuer Eintrag aus einem anderen Druck; Einstellungen und eigenes Artwork bleiben erhalten."""
+    es = entries_from_card(card)
+    n = es[min(old.info.get("face_index", 0) or 0, len(es) - 1)]
+    for f in ("custom_art", "mode", "zoom", "off_x", "off_y", "copies", "flip_h", "rotate", "board",
+              "custom_name", "frame_style", "plate_alpha", "border"):
+        setattr(n, f, getattr(old, f))
+    n.info["user_print"] = True
+    return n
+
+
+TOKEN_COLORS = ["W", "U", "B", "R", "G"]
+
+
+def token_base(info: dict) -> str:
+    """Kartenbild eines eigenen Tokens: Platzhalter-Bild in Rahmenfarbe mit Full-Art-Rahmen."""
+    import hashlib
+    key = hashlib.sha1(json.dumps(info, sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+    path = os.path.join(CACHE_DIR, f"token_{key}.png")
+    if os.path.exists(path):
+        return path
+    fc = frame.frame_color(info)
+    W, H = frame.W, frame.H
+    img = frame._gradient((W, H), frame._mix(fc, (255, 255, 255), 0.25), frame._mix(fc, (0, 0, 0), 0.55))
+    img = img.convert("RGBA")
+    d = ImageDraw.Draw(img)
+    f = frame.font("sans", 30)
+    d.text((W / 2, H * 0.36), "Drop your artwork here", font=f, fill=(255, 255, 255, 150), anchor="mm")
+    img.alpha_composite(frame.build_overlay(info, "dark", 170, True))
+    img.convert("RGB").save(path, "PNG")
+    return path
+
+
+def make_token(name: str, colors: list, type_line: str, power: str, toughness: str, text: str,
+               old: CardEntry | None = None) -> CardEntry:
+    """Eigener Token (oder geänderter, wenn old übergeben wird)."""
+    info = {"name": name.strip() or "Token", "type_line": type_line.strip() or "Token","oracle_text": text.strip(),
+            "colors": [c for c in TOKEN_COLORS if c in colors], "mana_cost": "", "rarity": "common",
+            "power": power.strip() or None, "toughness": toughness.strip() or None,
+            "custom_token": True, "special": False, "face_index": 0}
+    if info["power"] is None or info["toughness"] is None:
+        info["power"] = info["toughness"] = None
+    e = CardEntry.from_json(old.to_json()) if old else CardEntry(name="", mode="frame", board="token")
+    e.name, e.info, e.set_code, e.number, e.scryfall_uri = info["name"], info, "", "", ""
+    e.image_path = token_base(info)
+    e.art_box = (0, 0, frame.W, frame.H)
+    e.art_windows, e.auto_box, e.auto_windows = [], list(e.art_box), []
+    return e
+
+
+# --------------------------------------------------------------------------- #
 # Rendering
 # --------------------------------------------------------------------------- #
 def clamp_offsets(entry: CardEntry, box_w: int, box_h: int, art_w: int, art_h: int):
@@ -869,7 +954,8 @@ def render_page_preview(entries: list[CardEntry], page: str, bleed_mm: float, ga
 # --------------------------------------------------------------------------- #
 # Deck-Import (Moxfield, Archidekt, Textlisten)
 # --------------------------------------------------------------------------- #
-BOARD_LABELS = {"commander": "Commander", "main": "Main deck", "side": "Sideboard", "maybe": "Maybeboard"}
+BOARD_LABELS = {"commander": "Commander", "main": "Main deck", "side": "Sideboard", "maybe": "Maybeboard",
+                "token": "Tokens"}
 BASIC_LANDS = {"Plains", "Island", "Swamp", "Mountain", "Forest", "Wastes",
                "Snow-Covered Plains", "Snow-Covered Island", "Snow-Covered Swamp",
                "Snow-Covered Mountain", "Snow-Covered Forest"}
@@ -1013,12 +1099,34 @@ def fetch_collection(lines: list[DeckLine]) -> list[tuple[DeckLine, dict | None]
     return out
 
 
-def entries_from_lines(lines: list[DeckLine], include_backs: bool = True, progress=None
-                       ) -> tuple[list[CardEntry], list[str]]:
-    """Lädt Bilder parallel und erzeugt Einträge in Deck-Reihenfolge."""
+def token_lines(cards: list[dict]) -> list[DeckLine]:
+    """Tokens, die von den Karten erzeugt werden (Scryfall all_parts, component=token)."""
+    own = {c.get("id") for c in cards}
+    seen, out = set(), []
+    for c in cards:
+        for p in c.get("all_parts") or []:
+            if p.get("component") == "token" and p.get("id") not in own and p.get("id") not in seen:
+                seen.add(p["id"])
+                out.append(DeckLine(1, p.get("name", "Token"), "token", p["id"]))
+    return out
+
+
+def entries_from_lines(lines: list[DeckLine], include_backs: bool = True, progress=None,
+                       include_tokens: bool = False) -> tuple[list[CardEntry], list[str]]:
+    """Lädt Bilder parallel und erzeugt Einträge in Deck-Reihenfolge (Tokens am Ende)."""
     resolved = fetch_collection(lines)
     errors = [f"{l.name}: not found" for l, c in resolved if c is None]
     jobs = [(l, c) for l, c in resolved if c is not None]
+    if include_tokens:
+        tl = token_lines([c for _, c in jobs])
+        if tl:
+            known = set()
+            for l, c in fetch_collection(tl):
+                key = (c or {}).get("oracle_id") or l.name
+                if c is not None and key not in known:  # gleicher Token aus verschiedenen Sets nur einmal
+                    known.add(key)
+                    jobs.append((l, c))
+            jobs[len(jobs) - len(known):] = sorted(jobs[len(jobs) - len(known):], key=lambda lc: lc[1]["name"])
     done = [0]
     lock = threading.Lock()
 
@@ -1160,6 +1268,10 @@ def delete_session(session_id: str):
 def ensure_card_images(entries: list[CardEntry]):
     """Fehlende Scryfall-Bilder (z. B. nach Leeren des Caches) neu laden."""
     for e in entries:
+        if e.info.get("custom_token"):
+            if not os.path.exists(e.image_path):
+                e.image_path = token_base(e.info)
+            continue
         if not os.path.exists(e.image_path):
             card = resolve_card(f"https://scryfall.com/card/{e.set_code}/{e.number}")
             faces = card_faces(card)
