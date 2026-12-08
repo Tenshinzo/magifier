@@ -241,6 +241,9 @@ class App(BaseTk):
         m.add_cascade(label="Ansicht", menu=v)
         h = tk.Menu(m, tearoff=False)
         h.add_command(label="Bedienung", command=self.show_help)
+        h.add_command(label="Fehler melden…", command=self.report_bug)
+        h.add_separator()
+        h.add_command(label=f"Version {core.APP_VERSION}", state="disabled")
         m.add_cascade(label="Hilfe", menu=h)
         self.config(menu=m)
         self.bind("<Control-o>", lambda e: self.sessions_dialog())
@@ -2132,6 +2135,153 @@ class App(BaseTk):
         t.configure(state="disabled")
         d.bind("<Escape>", lambda e: d.destroy())
         go(0)
+
+    # ================================================================== Fehler melden
+    def _grab_app(self) -> Image.Image | None:
+        """Screenshot nur des Programmfensters (ohne andere Fenster daneben)."""
+        try:
+            self.update_idletasks()
+            x, y = self.winfo_rootx(), self.winfo_rooty()
+            return ImageGrab.grab(bbox=(x, y, x + self.winfo_width(), y + self.winfo_height()), all_screens=True)
+        except Exception:  # noqa: BLE001
+            return None
+
+    def report_bug(self):
+        if getattr(self, "_bug_win", None) and self._bug_win.winfo_exists():
+            self._bug_win.lift()
+            return
+        shot = self._grab_app()  # vor dem Öffnen des Dialogs, damit er nicht mit drauf ist
+        f, s = self.f * self.ui_scale, self.ui_scale
+        d = self._bug_win = tk.Toplevel(self)
+        d.title("Fehler melden – MTG Proxy Builder")
+        d.configure(bg="#1c1c1c")
+        d.geometry(f"{int(760 * self.f)}x{int(620 * self.f)}")
+        d.minsize(int(560 * self.f), int(480 * self.f))
+        d.transient(self)
+        try:
+            d.iconbitmap(resource_path("icon.ico"))
+        except Exception:  # noqa: BLE001
+            pass
+        side = tk.Frame(d, bg="#232327", width=int(220 * f))
+        side.pack(side="left", fill="y")
+        side.pack_propagate(False)
+        tk.Label(side, text="Fehler melden", bg="#232327", fg="#ffffff", anchor="w",
+                 font=("Segoe UI Semibold", round(15 * s)), padx=int(18 * f), pady=int(14 * f)).pack(fill="x")
+        tk.Label(side, justify="left", anchor="nw", bg="#232327", fg="#bdbdbd", wraplength=int(185 * f),
+                 font=("Segoe UI", round(10 * s)), padx=int(18 * f),
+                 text="So funktioniert's:\n\n1. Problem beschreiben.\n\n2. „Auf GitHub melden“ öffnet im "
+                      "Browser ein fertig ausgefülltes Ticket.\n\n3. Der Screenshot liegt in der Zwischenablage: "
+                      "im Ticket mit Strg+V einfügen.\n\n4. Auf „Create“ klicken.\n\nDafür brauchst du ein "
+                      "(kostenloses) GitHub-Konto.").pack(fill="both", expand=True)
+        tk.Label(side, text=f"Version {core.APP_VERSION}", bg="#232327", fg="#777777", anchor="w",
+                 font=("Segoe UI", round(9 * s)), padx=int(18 * f), pady=int(10 * f)).pack(fill="x")
+
+        body = ttk.Frame(d, padding=(int(26 * f), int(20 * f)))
+        body.pack(side="left", fill="both", expand=True)
+        ttk.Label(body, text="Titel", style="Section.TLabel").pack(anchor="w")
+        title_var = tk.StringVar()
+        te = ttk.Entry(body, textvariable=title_var, font=self.F["bodybig"])
+        te.pack(fill="x", pady=(4, 14), ipady=2)
+        ttk.Label(body, text="Beschreibung", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(body, text="Was hast du gemacht, was ist passiert, was hättest du erwartet?",
+                  style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
+        txt = tk.Text(body, height=10, wrap="word", bg="#2b2b30", fg="#ececec", insertbackground="#ffffff",
+                      relief="flat", font=("Segoe UI", round(11 * s)), padx=10, pady=8,
+                      highlightthickness=1, highlightbackground="#3a3a3f", highlightcolor=ACCENT)
+        txt.pack(fill="both", expand=True)
+        shot_var = tk.BooleanVar(value=shot is not None)
+        cb = ttk.Checkbutton(body, text="Screenshot des Programmfensters mitschicken", variable=shot_var)
+        cb.pack(anchor="w", pady=(12, 0))
+        if shot is None:
+            cb.state(["disabled"])
+        else:
+            Tooltip(cb, "Ein Bild nur von diesem Programmfenster (nicht vom restlichen Bildschirm). Es wird "
+                        "gespeichert und in die Zwischenablage gelegt, damit du es im Ticket mit Strg+V einfügst.")
+        info_var = tk.BooleanVar(value=True)
+        w = ttk.Checkbutton(body, text="Technische Infos anhängen (Version, Windows, Anzahl Karten)",
+                            variable=info_var)
+        w.pack(anchor="w", pady=(4, 0))
+        Tooltip(w, "Hilft beim Nachstellen des Fehlers. Enthält keine persönlichen Daten.")
+        bf = ttk.Frame(body)
+        bf.pack(fill="x", pady=(16, 0))
+
+        def send():
+            title = title_var.get().strip()
+            desc = txt.get("1.0", "end").strip()
+            if not title or not desc:
+                messagebox.showinfo("Fehler melden", "Bitte Titel und Beschreibung ausfüllen.", parent=d)
+                return
+            parts = [desc]
+            shot_path = None
+            if shot is not None and shot_var.get():
+                shot_path = self._save_bug_shot(shot)
+                ok = copy_image_to_clipboard(shot)
+                parts.append("### Screenshot\n" + ("_(Bitte hier mit Strg+V einfügen – er liegt in der "
+                                                    "Zwischenablage.)_" if ok else
+                                                    f"_(Bitte die Datei hier hineinziehen: {os.path.basename(shot_path)})_"))
+            if info_var.get():
+                import platform
+                parts.append("### Technische Infos\n"
+                             f"- Version: {core.APP_VERSION}\n- Windows: {platform.release()} "
+                             f"({platform.version()})\n- Karten in der Liste: {len(self.entries)}\n"
+                             f"- Modus der gewählten Karte: {self.cur.mode if self.cur else '–'}")
+            import urllib.parse
+            body_txt = "\n\n".join(parts)
+            q = urllib.parse.urlencode({"title": title, "body": body_txt[:6000], "labels": "bug"})
+            webbrowser.open(f"https://github.com/{core.GITHUB_REPO}/issues/new?{q}")
+            d.destroy()
+            msg = "Das Ticket ist im Browser geöffnet. Prüfen und auf „Create“ klicken."
+            if shot_path:
+                msg += ("\n\nDer Screenshot liegt in der Zwischenablage (Strg+V im Ticket) und ist "
+                        f"gespeichert unter:\n{shot_path}")
+            messagebox.showinfo("Fehler melden", msg, parent=self)
+
+        ttk.Button(bf, text="Auf GitHub melden", style="Accent.TButton", command=send).pack(side="right",
+                                                                                         ipadx=10, ipady=3)
+        ttk.Button(bf, text="Abbrechen", command=d.destroy).pack(side="right", padx=8)
+        d.bind("<Escape>", lambda e: d.destroy())
+        te.focus_set()
+
+    @staticmethod
+    def _save_bug_shot(img: Image.Image) -> str:
+        folder = os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "MTGProxyBuilder", "bugreports")
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, time.strftime("screenshot_%Y-%m-%d_%H-%M-%S.png"))
+        img.save(path)
+        return path
+
+
+def copy_image_to_clipboard(img: Image.Image) -> bool:
+    """Legt ein Bild als Bitmap in die Windows-Zwischenablage (zum Einfügen mit Strg+V)."""
+    if sys.platform != "win32":
+        return False
+    try:
+        import ctypes
+        from ctypes import wintypes
+        import io
+        buf = io.BytesIO()
+        img.convert("RGB").save(buf, "BMP")
+        data = buf.getvalue()[14:]  # ohne BMP-Dateikopf = CF_DIB
+        k32, u32 = ctypes.windll.kernel32, ctypes.windll.user32
+        k32.GlobalAlloc.restype = wintypes.HGLOBAL
+        k32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        k32.GlobalLock.restype = ctypes.c_void_p
+        k32.GlobalLock.argtypes = [wintypes.HGLOBAL]
+        k32.GlobalUnlock.argtypes = [wintypes.HGLOBAL]
+        u32.SetClipboardData.argtypes = [wintypes.UINT, wintypes.HANDLE]
+        h = k32.GlobalAlloc(0x0042, len(data))  # GMEM_MOVEABLE | GMEM_ZEROINIT
+        p = k32.GlobalLock(h)
+        ctypes.memmove(p, data, len(data))
+        k32.GlobalUnlock(h)
+        if not u32.OpenClipboard(None):
+            return False
+        try:
+            u32.EmptyClipboard()
+            return bool(u32.SetClipboardData(8, h))  # CF_DIB
+        finally:
+            u32.CloseClipboard()
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def selftest(out_dir: str):

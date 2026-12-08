@@ -22,6 +22,8 @@ from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as pdfcanvas
 
 APP_NAME = "MTGProxyBuilder"
+APP_VERSION = "1.0.0"
+GITHUB_REPO = "Tenshinzo/mtg-proxy-builder"
 USER_AGENT = "MTGProxyBuilder/1.0"
 API = "https://api.scryfall.com"
 
