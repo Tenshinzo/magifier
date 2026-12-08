@@ -1,6 +1,6 @@
-﻿# Baut "MTG Proxy Builder.exe" in .\dist
+﻿# Baut "Magifier.exe" in .\dist
 # Voraussetzung: .venv mit requests, pillow, reportlab, numpy, pyinstaller, sv-ttk, tkinterdnd2
-param([string]$Name = "MTG Proxy Builder")
+param([string]$Name = "Magifier")
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 $py = ".\.venv\Scripts\python.exe"

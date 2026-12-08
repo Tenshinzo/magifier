@@ -1,4 +1,4 @@
-﻿"""MTG Proxy Builder – Oberfläche (Tkinter + Sun-Valley-Theme)."""
+﻿"""Magifier – Oberfläche (Tkinter + Sun-Valley-Theme)."""
 from __future__ import annotations
 
 import json
@@ -94,7 +94,7 @@ class Tooltip:
 class App(BaseTk):
     def __init__(self):
         super().__init__()
-        self.title("MTG Proxy Builder")
+        self.title(core.APP_TITLE)
         self.f = self.winfo_fpixels("1i") / 96.0
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         w, h = int(min(1400 * self.f, sw * 0.95)), int(min(900 * self.f, sh * 0.9))
@@ -273,7 +273,7 @@ class App(BaseTk):
         head.pack(fill="x")
         tbox = ttk.Frame(head)
         tbox.pack(side="left")
-        ttk.Label(tbox, text="MTG Proxy Builder", style="Title.TLabel").pack(anchor="w")
+        ttk.Label(tbox, text=core.APP_TITLE, style="Title.TLabel").pack(anchor="w")
         ttk.Label(tbox, text="Scryfall cards · your own artwork · print-ready PDF at 63 × 88 mm",
                   style="Sub.TLabel").pack(anchor="w")
 
@@ -2071,7 +2071,7 @@ class App(BaseTk):
         return self._default_name_at_start
 
     def _update_title(self):
-        self.title(f"MTG Proxy Builder – {self.session_name}")
+        self.title(f"{core.APP_TITLE} – {self.session_name}")
 
     def _session_sig(self):
         return json.dumps([e.to_json() for e in self.entries], sort_keys=True, default=str) + \
@@ -2246,7 +2246,7 @@ class App(BaseTk):
         self.cutstyle.set(s.get("cutstyle", "dashed") if s.get("cutstyle") in core.CUT_STYLES else "dashed")
         self.w_cutstyle.set(core.CUT_STYLES[self.cutstyle.get()])
         self.duplex.set(bool(s.get("duplex", False)))
-        self.back_image.set(s.get("back_image", ""))
+        self.back_image.set(core.migrate_path(s.get("back_image", "")))
         self._update_back_tip()
         self._update_layout_info()
         self._refresh_list(0)
@@ -2492,7 +2492,7 @@ class App(BaseTk):
             return
         f = self.f * self.ui_scale
         d = self._help_win = tk.Toplevel(self)
-        d.title("User guide – MTG Proxy Builder")
+        d.title(f"User guide – {core.APP_TITLE}")
         d.configure(bg="#1c1c1c")
         d.geometry(f"{int(900 * self.f)}x{int(640 * self.f)}")
         d.minsize(int(640 * self.f), int(420 * self.f))
@@ -2612,7 +2612,7 @@ class App(BaseTk):
                      state="readonly").pack(side="left", padx=(6, 10))
 
         def make():
-            name = f"MTG Proxy Builder - calibration ({pg.get()}).pdf"
+            name = f"{core.APP_TITLE} - calibration ({pg.get()}).pdf"
             path = os.path.join(core.downloads_dir(), name)
             try:
                 core.calibration_pdf(path, pg.get())
@@ -2762,7 +2762,7 @@ class App(BaseTk):
         shot = self._grab_app()  # vor dem Öffnen des Dialogs, damit er nicht mit drauf ist
         f, s = self.f * self.ui_scale, self.ui_scale
         d = self._bug_win = tk.Toplevel(self)
-        d.title("Report a bug – MTG Proxy Builder")
+        d.title(f"Report a bug – {core.APP_TITLE}")
         d.configure(bg="#1c1c1c")
         d.geometry(f"{int(760 * self.f)}x{int(620 * self.f)}")
         d.minsize(int(560 * self.f), int(480 * self.f))
@@ -2853,7 +2853,7 @@ class App(BaseTk):
 
     @staticmethod
     def _save_bug_shot(img: Image.Image) -> str:
-        folder = os.path.join(os.environ.get("LOCALAPPDATA", tempfile.gettempdir()), "MTGProxyBuilder", "bugreports")
+        folder = os.path.join(core.APP_DIR, "bugreports")
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, time.strftime("screenshot_%Y-%m-%d_%H-%M-%S.png"))
         img.save(path)

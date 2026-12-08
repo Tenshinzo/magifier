@@ -21,19 +21,45 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas as pdfcanvas
 
-APP_NAME = "MTGProxyBuilder"
+APP_NAME = "Magifier"
+APP_TITLE = "Magifier"
 APP_VERSION = "1.0.0"
-GITHUB_REPO = "Tenshinzo/mtg-proxy-builder"
-USER_AGENT = "MTGProxyBuilder/1.0"
+GITHUB_REPO = "Tenshinzo/magifier"
+USER_AGENT = "Magifier/1.0"
 API = "https://api.scryfall.com"
 
 CARD_W_MM = 63.0
 CARD_H_MM = 88.0
 ART_BOX_GROW = 2  # Pixel, um die die Box erweitert wird, falls keine Rahmenkante gefunden wird
 
-CACHE_DIR = os.path.join(
-    os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), APP_NAME, "cache"
-)
+_LOCAL = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+APP_DIR = os.path.join(_LOCAL, APP_NAME)
+OLD_APP_DIR = os.path.join(_LOCAL, "MTGProxyBuilder")  # Datenordner vor der Umbenennung
+
+
+def _migrate_old_dir():
+    """Sitzungen, Einstellungen und Cache aus dem alten Ordner übernehmen (einmalig)."""
+    if os.path.isdir(APP_DIR) or not os.path.isdir(OLD_APP_DIR):
+        return
+    try:
+        os.rename(OLD_APP_DIR, APP_DIR)
+    except OSError:  # z. B. alte Version läuft noch: kopieren statt verschieben
+        import shutil
+        try:
+            shutil.copytree(OLD_APP_DIR, APP_DIR, dirs_exist_ok=True)
+        except (OSError, shutil.Error):
+            pass
+
+
+def migrate_path(p):
+    """Pfade aus gespeicherten Sitzungen auf den neuen Ordner umbiegen."""
+    if isinstance(p, str) and p[:len(OLD_APP_DIR) + 1].lower() == (OLD_APP_DIR + os.sep).lower():
+        return APP_DIR + p[len(OLD_APP_DIR):]
+    return p
+
+
+_migrate_old_dir()
+CACHE_DIR = os.path.join(APP_DIR, "cache")
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 _session = requests.Session()
@@ -264,7 +290,7 @@ class CardEntry:
     @classmethod
     def from_json(cls, d: dict) -> "CardEntry":
         known = {f.name for f in fields(cls) if not f.name.startswith("_")}
-        d = {k: v for k, v in d.items() if k in known}
+        d = {k: migrate_path(v) for k, v in d.items() if k in known}
         d["art_box"] = tuple(d.get("art_box", (57, 118, 631, 462)))
         return cls(**d)
 
@@ -1563,14 +1589,14 @@ def calibration_pdf(path: str, page: str = "A4") -> str:
     pw, ph = PAGE_SIZES[page]
     ph_mm = ph / mm
     c = pdfcanvas.Canvas(path, pagesize=(pw, ph))
-    c.setTitle("MTG Proxy Builder – print calibration")
+    c.setTitle("Magifier – print calibration")
     c.setCreator(APP_NAME)
 
     def Y(y):  # mm von oben → PDF-Koordinate
         return (ph_mm - y) * mm
 
     c.setFont("Helvetica-Bold", 15)
-    c.drawString(18 * mm, Y(20), f"MTG Proxy Builder – print calibration ({page})")
+    c.drawString(18 * mm, Y(20), f"Magifier – print calibration ({page})")
     c.setFont("Helvetica", 9.5)
     for i, t in enumerate((
             "1. Print this page with “Actual size” / 100 % (scaling and “Fit to page” off).",
@@ -1675,7 +1701,7 @@ UPDATE_DIR = os.path.join(APP_DIR, "update")
 
 def download_update(url: str, progress=None) -> str:
     os.makedirs(UPDATE_DIR, exist_ok=True)
-    path = os.path.join(UPDATE_DIR, "MTG Proxy Builder (update).exe")
+    path = os.path.join(UPDATE_DIR, "Magifier (update).exe")
     try:
         with _session.get(url, stream=True, timeout=60) as r:
             r.raise_for_status()

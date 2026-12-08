@@ -1,11 +1,11 @@
-# MTG Proxy Builder
+# Magifier
 
 Windows app to load Magic cards from Scryfall, replace the artwork with your own image and export everything
 print-ready at real card size (63 × 88 mm) as a PDF.
 
 ## Download
 
-Get `MTG Proxy Builder.exe` from **Releases** (on the right of the GitHub page). Download, start, done:
+Get `Magifier.exe` from **Releases** (on the right of the GitHub page). Download, start, done:
 one file, no installation needed.
 
 ## How to use
@@ -45,7 +45,7 @@ one file, no installation needed.
 - **Updates:** the app checks GitHub Releases on start and can update itself (Help → Check for updates…).
 - **Undo / Redo** (Ctrl+Z / Ctrl+Y) covers image edits, the image area and changes to the card list.
 - **Sessions:** everything is saved automatically (card list, placement, custom names, settings and copies of
-  your images) in `%LOCALAPPDATA%\MTGProxyBuilder\sessions`. The last session opens on start.
+  your images) in `%LOCALAPPDATA%\Magifier\sessions`. The last session opens on start.
   *File → Sessions…* (Ctrl+O) lists all sessions to open, rename and delete; *New session* with Ctrl+N.
   *Export as file* creates a `.mtgproxy` file including images (for backups or sharing).
 - **Rename a card:** “Custom card name” field on the right. The new name appears in the title bar,
@@ -53,21 +53,21 @@ one file, no installation needed.
 - **View → Font size** for high-resolution screens.
 - Every card carries the note “PROXY – NOT FOR SALE” in the bottom right border (can be turned off under *View*).
 - **Help → Report a bug…** opens a pre-filled GitHub issue (a free GitHub account is needed).
-- Scryfall images are cached in `%LOCALAPPDATA%\MTGProxyBuilder\cache`.
+- Scryfall images are cached in `%LOCALAPPDATA%\Magifier\cache`.
 
 ## Building from source
 
 Requirements: Windows and Python 3.12.
 
 ```powershell
-git clone https://github.com/Tenshinzo/mtg-proxy-builder.git
-cd mtg-proxy-builder
+git clone https://github.com/Tenshinzo/magifier.git
+cd magifier
 py -3.12 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Result: `dist\MTG Proxy Builder.exe`. Headless test: `"dist\MTG Proxy Builder.exe" --selftest <folder>`
+Result: `dist\Magifier.exe`. Headless test: `"dist\Magifier.exe" --selftest <folder>`
 writes `selftest.log` and `selftest.pdf` to the folder. Run without building: `.\.venv\Scripts\python.exe src\app.py`.
 
 Source: `src\app.py` (UI, Tkinter), `src\core.py` (Scryfall, rendering, PDF), `src\frame.py` (card frame / texts).
