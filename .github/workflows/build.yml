@@ -1,0 +1,71 @@
+name: Build
+
+# Builds Magifier.exe from the checked-in source on a clean GitHub runner, runs the self-test and
+# uploads the exe as a workflow artifact. Releases are still published by hand.
+# Once SignPath has accepted the project, the signing step below can be enabled.
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m venv .venv
+          .\.venv\Scripts\python.exe -m pip install --upgrade pip
+          .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+
+      - name: Build exe
+        shell: pwsh
+        run: .\build.ps1
+
+      - name: Self-test
+        shell: pwsh
+        run: |
+          $d = "$env:RUNNER_TEMP\selftest"
+          Start-Process -Wait -FilePath dist\Magifier.exe -ArgumentList "--selftest", $d
+          Get-Content "$d\selftest.log"
+
+      - name: Upload unsigned exe
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: Magifier-unsigned
+          path: dist/Magifier.exe
+          if-no-files-found: error
+
+      # --- Code signing via SignPath Foundation (enable after approval) ---------------------------
+      # Needs the repository secret SIGNPATH_API_TOKEN and the IDs from the SignPath project.
+      # - name: Sign with SignPath
+      #   if: startsWith(github.ref, 'refs/tags/v')
+      #   uses: signpath/github-action-submit-signing-request@v1
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: "<SignPath organization id>"
+      #     project-slug: "magifier"
+      #     signing-policy-slug: "release-signing"
+      #     github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+      #     wait-for-completion: true
+      #     output-artifact-directory: signed
+      # - name: Upload signed exe
+      #   if: startsWith(github.ref, 'refs/tags/v')
+      #   uses: actions/upload-artifact@v4
+      #   with:
+      #     name: Magifier-signed
+      #     path: signed/Magifier.exe

@@ -31,3 +31,6 @@ desktop.ini
 *.env
 *.key
 *.pem
+
+# Eigene Notizen (nicht veröffentlichen)
+_notizen/

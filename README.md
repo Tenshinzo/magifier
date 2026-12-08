@@ -8,6 +8,19 @@ print-ready at real card size (63 × 88 mm) as a PDF.
 Get `Magifier.exe` from **Releases** (on the right of the GitHub page). Download, start, done:
 one file, no installation needed.
 
+### “Windows protected your PC”?
+
+Magifier is new and not code-signed yet, so Windows SmartScreen may show a blue warning the first time you
+start it. This only means Windows hasn't seen the file often enough yet. To start it anyway:
+
+1. Click **More info** (small link below the text).
+2. Click **Run anyway**.
+
+Windows remembers this, the warning only appears once per downloaded version. If your browser blocks the
+download itself, choose *Keep* (Edge: “…” → *Keep* → *Show more* → *Keep anyway*).
+If you want to be sure: the whole source is in this repository, and every exe is built from it by the
+**Build** workflow under *Actions*. You can also build it yourself (see below).
+
 ## How to use
 
 1. **Add cards:** paste a Scryfall or Gatherer link (e.g. `https://scryfall.com/card/khm/9/doomskar`) and press Enter.
@@ -69,6 +82,8 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 
 Result: `dist\Magifier.exe`. Headless test: `"dist\Magifier.exe" --selftest <folder>`
 writes `selftest.log` and `selftest.pdf` to the folder. Run without building: `.\.venv\Scripts\python.exe src\app.py`.
+The same build runs on every push in GitHub Actions (`.github/workflows/build.yml`); the exe is attached to each
+run as an artifact.
 
 Source: `src\app.py` (UI, Tkinter), `src\core.py` (Scryfall, rendering, PDF), `src\frame.py` (card frame / texts).
 The fonts in `src\fonts` are licensed under the SIL Open Font License (see the license files there).
