@@ -137,6 +137,8 @@ class App(BaseTk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.after(150, self._restore_last_session)
         self.after(3000, self._autosave)
+        if getattr(sys, "frozen", False):
+            self.after(2500, lambda: self.check_updates(manual=False))
 
     # ================================================================== Design
     def _dark_titlebar(self):
@@ -224,7 +226,7 @@ class App(BaseTk):
         f.add_command(label="Export as file (.mtgproxy)…", command=self.save_project, accelerator="Ctrl+S")
         f.add_command(label="Open file (.mtgproxy)…", command=self.open_project)
         f.add_separator()
-        f.add_command(label="Import deck (Moxfield / Archidekt)…", command=self.deck_dialog)
+        f.add_command(label="Import deck from link…", command=self.deck_dialog)
         f.add_command(label="Paste card list…", command=self.bulk_dialog)
         f.add_separator()
         f.add_command(label="Export PDF…", command=self.export_pdf, accelerator="Ctrl+P")
@@ -244,6 +246,8 @@ class App(BaseTk):
         m.add_cascade(label="View", menu=v)
         h = tk.Menu(m, tearoff=False)
         h.add_command(label="User guide", command=self.show_help)
+        h.add_command(label="Print calibration…", command=self.calibration_dialog)
+        h.add_command(label="Check for updates…", command=lambda: self.check_updates(manual=True))
         h.add_command(label="Report a bug…", command=self.report_bug)
         h.add_separator()
         h.add_command(label=f"Version {core.APP_VERSION}", state="disabled")
@@ -441,8 +445,8 @@ class App(BaseTk):
         field("Paper", page_w, "Paper size of the PDF. A4 fits 3 × 3 cards, A3 considerably more.")
         field("Bleed (mm)", spin(self.bleed, 5),
               "Extends every card by this amount on all sides (the card border is continued outwards). "
-              "That way no white slivers remain if you cut slightly off. "
-              "Recommended: 1 mm. The cut edge is still exactly 63 × 88 mm.")
+              "That way no white slivers remain if you cut slightly off. The cut edge stays exactly 63 × 88 mm.\n"
+              "Home printing: 1 mm. Print services such as MakePlayingCards usually want 3 mm (1/8 inch).")
         field("Spacing (mm)", spin(self.gap, 10),
               "Gap between the cards. 0 mm = cards touch each other (one cut separates two "
               "cards). With spacing you need two cuts per card but have more tolerance.")
@@ -456,6 +460,19 @@ class App(BaseTk):
         w.pack(anchor="w")
         Tooltip(w, "Stores the card images as PNG instead of JPEG (quality 95). Slightly sharper, "
                    "but the PDF file becomes many times larger. Not needed for normal printing.")
+        self.duplex = tk.BooleanVar(value=False)
+        self.back_image = tk.StringVar(value="")
+        row = ttk.Frame(opt)
+        row.pack(anchor="w")
+        w = ttk.Checkbutton(row, text="Double-sided", variable=self.duplex, command=self._export_opts_changed)
+        w.pack(side="left")
+        Tooltip(w, "Adds a back page after every page, mirrored so each back lands behind its card when "
+                   "you print double-sided (flip on long edge).\nDouble-faced cards get their real back face "
+                   "(import them with back faces). All other cards get your card back image, or stay blank.")
+        self.w_backimg = ttk.Button(row, text="Card back…", width=10, command=self._choose_back_image)
+        self.w_backimg.pack(side="left", padx=(6, 0))
+        self._backimg_tip = Tooltip(self.w_backimg, "")
+        self._update_back_tip()
         opt2 = ttk.Frame(foot)
         opt2.pack(side="left", padx=(16, 0))
         w = ttk.Checkbutton(opt2, text="Cut lines over cards", variable=self.cutlines,
@@ -782,11 +799,15 @@ class App(BaseTk):
         self._update_counts()
 
     def _update_counts(self):
-        total = sum(max(0, e.copies) for e in self.entries)
+        duplex = bool(self.duplex.get()) if hasattr(self, "duplex") else False
+        total = len(core.duplex_items(self.entries)) if duplex else sum(max(0, e.copies) for e in self.entries)
         cols, rows, *_ = core.layout(self.page.get(), self._f(self.bleed, 1.0), self._f(self.gap, 0.0))
         per = max(1, cols * rows)
         pages = (total + per - 1) // per if total else 0
-        self.count_lbl.config(text=f"{total} cards · {pages} page{'s' if pages != 1 else ''}")
+        if duplex:
+            self.count_lbl.config(text=f"{total} cards · {pages} sheet{'s' if pages != 1 else ''} double-sided")
+        else:
+            self.count_lbl.config(text=f"{total} cards · {pages} page{'s' if pages != 1 else ''}")
         if hasattr(self, "preview") and self.preview.get():
             self._schedule_render(fast=False, delay=60)
 
@@ -876,6 +897,38 @@ class App(BaseTk):
         self.pv_page += d
         self._render_stage()
 
+    def _choose_back_image(self):
+        p = filedialog.askopenfilename(title="Card back image (for double-sided printing)", parent=self,
+                                       filetypes=[("Images", "*.png *.jpg *.jpeg *.webp *.bmp"), ("All files", "*.*")])
+        if not p:
+            if self.back_image.get() and messagebox.askyesno("Card back", "Remove the current card back image?"):
+                self.back_image.set("")
+                self._update_back_tip()
+            return
+        try:
+            Image.open(p).verify()
+        except Exception as ex:  # noqa: BLE001
+            messagebox.showerror("Card back", f"This image cannot be opened:\n{ex}")
+            return
+        # Kopie im App-Ordner, damit sie erhalten bleibt
+        import shutil
+        d = os.path.join(core.APP_DIR, "backs")
+        os.makedirs(d, exist_ok=True)
+        dst = os.path.join(d, core._file_hash(p) + os.path.splitext(p)[1].lower())
+        if not os.path.exists(dst):
+            shutil.copy2(p, dst)
+        self.back_image.set(dst)
+        self.duplex.set(True)
+        self._update_back_tip()
+        self._export_opts_changed()
+
+    def _update_back_tip(self):
+        p = self.back_image.get()
+        self._backimg_tip.text = ("Card back image for double-sided printing: " + os.path.basename(p) +
+                                  "\nClick to change, cancel the dialog to remove it." if p else
+                                  "Choose an image for the back of all single-faced cards "
+                                  "(e.g. a custom card back). Without one, those backs stay blank.")
+
     def _export_opts_changed(self):
         self._update_layout_info()
 
@@ -927,7 +980,7 @@ class App(BaseTk):
         try:
             page, rects, n = core.render_page_preview(
                 self.entries, s["page"], s["bleed"], s["gap"], s["cutmarks"], s["cutlines"], s["cutcolor"],
-                s["cutstyle"], self.pv_page, k, self._pv_card)
+                s["cutstyle"], self.pv_page, k, self._pv_card, s["duplex"])
         except ValueError as ex:
             c.create_image(0, 0, image=self._keep(ImageTk.PhotoImage(stage)), anchor="nw")
             c.create_text(cw // 2, ch // 2, text=str(ex), fill="#ff8080", font=self.F["stagesmall"])
@@ -1823,7 +1876,7 @@ class App(BaseTk):
         self._refresh_list(start if added else None)
 
     def import_text(self, lines: list[str]):
-        parsed = [p for p in (core.parse_text_line(l) for l in lines) if p]
+        parsed = core.parse_text_lines(lines)
         if not parsed:
             return
 
@@ -1833,16 +1886,16 @@ class App(BaseTk):
             single = len(parsed) == 1
             slots: list[list[CardEntry]] = [[] for _ in parsed]
             errors, batch = [], []
-            for i, (q, n, s, num) in enumerate(parsed):
+            for i, (q, n, s, num, b) in enumerate(parsed):
                 if "://" in n or "scryfall.com" in n or (single and not s):
                     try:
                         for e in core.entries_from_card(core.resolve_card(n)):
-                            e.copies = q
+                            e.copies, e.board = q, b
                             slots[i].append(e)
                     except Exception as ex:  # noqa: BLE001
                         errors.append(f"{n}: {ex}")
                 else:
-                    line = core.DeckLine(q, n, "", None, s, num)
+                    line = core.DeckLine(q, n, b, None, s, num)
                     line.idx = i
                     batch.append(line)
             if batch:
@@ -1908,9 +1961,10 @@ class App(BaseTk):
         ttk.Button(bf, text="Cancel", command=d.destroy).pack(side="right", padx=8)
 
     def deck_dialog(self, url: str = ""):
-        d, fr = self._dialog("Import deck", 600, 460)
+        d, fr = self._dialog("Import deck", 620, 490)
         ttk.Label(fr, text="Import deck", style="Section.TLabel").pack(anchor="w")
-        ttk.Label(fr, text="Link to a public deck on Moxfield or Archidekt.",
+        ttk.Label(fr, text=f"Link to a public deck on {core.DECK_SITES}.\n"
+                           "MTGGoldfish, Arena or MTGO lists: copy them and use File → Paste card list.",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 10))
         uv = tk.StringVar(value=url)
         ent = ttk.Entry(fr, textvariable=uv, font=self.F["body"])
@@ -1945,8 +1999,8 @@ class App(BaseTk):
         def ok():
             link = uv.get().strip()
             if not core.is_deck_url(link):
-                messagebox.showerror("Import deck", "Please paste a link like\nhttps://moxfield.com/decks/…\n"
-                                                         "or https://archidekt.com/decks/…", parent=d)
+                messagebox.showerror("Import deck", f"Please paste a deck link from {core.DECK_SITES}, "
+                                                    "e.g.\nhttps://moxfield.com/decks/…", parent=d)
                 return
             sel = {k for k, v in boards.items() if v.get()}
             d.destroy()
@@ -1997,7 +2051,8 @@ class App(BaseTk):
         return {"page": self.page.get(), "bleed": self._f(self.bleed, 1.0), "gap": self._f(self.gap, 0.0),
                 "cutmarks": bool(self.cutmarks.get()), "lossless": bool(self.lossless.get()),
                 "cutlines": bool(self.cutlines.get()), "cutcolor": self.cutcolor.get(),
-                "cutstyle": self.cutstyle.get()}
+                "cutstyle": self.cutstyle.get(), "duplex": bool(self.duplex.get()),
+                "back_image": self.back_image.get()}
 
     def new_project(self):
         self._autosave(False)
@@ -2190,6 +2245,9 @@ class App(BaseTk):
         self.w_cutcolor.configure(bg=self.cutcolor.get())
         self.cutstyle.set(s.get("cutstyle", "dashed") if s.get("cutstyle") in core.CUT_STYLES else "dashed")
         self.w_cutstyle.set(core.CUT_STYLES[self.cutstyle.get()])
+        self.duplex.set(bool(s.get("duplex", False)))
+        self.back_image.set(s.get("back_image", ""))
+        self._update_back_tip()
         self._update_layout_info()
         self._refresh_list(0)
         self._update_title()
@@ -2258,7 +2316,8 @@ class App(BaseTk):
         def job():
             return core.export_pdf(entries, path, page=s["page"], bleed_mm=s["bleed"], gap_mm=s["gap"],
                                    cut_marks=s["cutmarks"], lossless=s["lossless"], cut_lines=s["cutlines"],
-                                   cut_color=s["cutcolor"], cut_style=s["cutstyle"],
+                                   cut_color=s["cutcolor"], cut_style=s["cutstyle"], duplex=s["duplex"],
+                                   back_image=s["back_image"] or None, scale=self._calib_scale(),
                                    progress=lambda d, t: self._progress(d, t, "PDF: card"))
 
         def done(res, err):
@@ -2267,9 +2326,11 @@ class App(BaseTk):
                 messagebox.showerror("Error", str(err))
                 return
             self._busy_off(f"PDF saved ({res} page(s)): {path}")
+            extra = ("\n\nDouble-sided: print on both sides and choose “Flip on long edge”."
+                     if s["duplex"] else "")
             if messagebox.askyesno("PDF exported",
                                    f"{res} page(s) saved.\n\nImportant: when printing, choose “Actual size” "
-                                   f"or 100 % (not “Fit to page”).\n\nOpen the PDF now?"):
+                                   f"or 100 % (not “Fit to page”).{extra}\n\nOpen the PDF now?"):
                 try:
                     os.startfile(path)
                 except Exception:  # noqa: BLE001
@@ -2290,11 +2351,12 @@ class App(BaseTk):
             ("p", "The input field at the top understands several kinds of input:"),
             ("b", ["A Scryfall card link: exactly this printing (set and number) is used.",
                    "A card name, e.g. “Lightning Bolt”: Scryfall finds a matching printing.",
-                   "A Moxfield or Archidekt deck link: the whole (public) deck is loaded, "
-                   "including quantities and commander/sideboard sections."]),
+                   "A deck link from Moxfield, Archidekt, TappedOut, Deckstats or EDHREC (average decks): the "
+                   "whole public deck is loaded, including quantities and commander/sideboard sections."]),
             ("h", "Paste list…"),
-            ("p", "Takes a whole deck list as text, one card per line, e.g. “4 Lightning Bolt”. Ideal for "
-                  "lists exported from other programs."),
+            ("p", "Takes a whole deck list as text, one card per line, e.g. “4 Lightning Bolt”. Works with "
+                  "exports from MTG Arena, MTGO, MTGGoldfish (“Copy to clipboard”) and most other sites. "
+                  "Section lines like “Commander”, “Deck” or “Sideboard” and “SB:” prefixes are recognized."),
             ("h", "Import deck…"),
             ("p", "Same as a deck link in the input field, but with its own dialog. With “Replace current "
                   "list” the list is replaced, otherwise the cards are added. “Include tokens” also adds "
@@ -2377,14 +2439,31 @@ class App(BaseTk):
         ("PDF export", "⎙", [
             ("keys", [("Paper", "A4, Letter or A3"),
                       ("Bleed", "Extends every card by a few millimeters on all sides so no white edges "
-                                "remain after cutting. Recommended: 1 mm"),
+                                "remain after cutting. Home printing: 1 mm, print services (e.g. "
+                                "MakePlayingCards): 3 mm"),
                       ("Spacing", "Gap between the cards. At 0 mm one cut separates two cards"),
                       ("Crop marks", "Short black lines at the page edge that show where to cut"),
                       ("Cut lines", "Lines across the whole page, also over the images. Color "
                                     "(click the swatch) and line style are up to you"),
-                      ("Lossless", "PNG instead of JPEG: slightly sharper, but a much bigger file")]),
+                      ("Lossless", "PNG instead of JPEG: slightly sharper, but a much bigger file"),
+                      ("Double-sided", "Adds a mirrored back page after every page"),
+                      ("Card back…", "Image for the back of all single-faced cards")]),
             ("tip", "The cards are exactly 63 × 88 mm. When printing, always choose “Actual size” or 100 %, "
                     "not “Fit to page”."),
+            ("h", "Double-sided printing"),
+            ("p", "With “Double-sided” every page is followed by a back page. Double-faced cards (imported "
+                  "with back faces) get their real back side, all other cards your “Card back…” image or "
+                  "nothing. Print on both sides with “Flip on long edge”. The PDF preview shows the fronts."),
+            ("h", "Print calibration"),
+            ("p", "Help → Print calibration… creates a test page in your Downloads folder. Print it at 100 %, "
+                  "measure the two 100 mm lines and enter the results: the app then corrects every PDF "
+                  "export so your cards come out exactly 63 × 88 mm on your printer."),
+        ]),
+        ("Updates & bugs", "⟳", [
+            ("p", "On start the app checks whether a new version is available and offers to install it. "
+                  "“Update now” downloads it, saves your session and restarts the app. You can also check "
+                  "manually under Help → Check for updates…"),
+            ("p", "Found a problem? Help → Report a bug… opens a prefilled bug report."),
         ]),
         ("Sessions & files", "💾", [
             ("p", "Everything is saved automatically, including your images. The last session opens on start."),
@@ -2504,6 +2583,177 @@ class App(BaseTk):
             return ImageGrab.grab(bbox=(x, y, x + self.winfo_width(), y + self.winfo_height()), all_screens=True)
         except Exception:  # noqa: BLE001
             return None
+
+    # ================================================================== Druckkalibrierung
+    def _calib_scale(self) -> tuple:
+        c = core.load_settings().get("calib") or [1.0, 1.0]
+        try:
+            return float(c[0]), float(c[1])
+        except (TypeError, ValueError, IndexError):
+            return 1.0, 1.0
+
+    def calibration_dialog(self):
+        d, fr = self._dialog("Print calibration", 600, 560)
+        ttk.Label(fr, text="Print calibration", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(fr, wraplength=int(540 * self.f), justify="left", style="Muted.TLabel", text=(
+            "Many printers print slightly too large or too small even at 100 %. With a test page you can "
+            "check your printer and let the app correct every PDF export.")).pack(anchor="w", pady=(4, 10))
+        steps = ("1.  Create the test page (saved in your Downloads folder and opened).",
+                 "2.  Print it with “Actual size” / 100 % – not “Fit to page”.",
+                 "3.  Measure line A (horizontal) and line B (vertical) with a ruler.",
+                 "4.  Enter both lengths below and click “Apply”.")
+        for s in steps:
+            ttk.Label(fr, text=s, wraplength=int(540 * self.f), justify="left").pack(anchor="w", pady=1)
+        row = ttk.Frame(fr)
+        row.pack(fill="x", pady=(10, 0))
+        pg = tk.StringVar(value=self.page.get())
+        ttk.Label(row, text="Paper").pack(side="left")
+        ttk.Combobox(row, textvariable=pg, values=list(core.PAGE_SIZES), width=7,
+                     state="readonly").pack(side="left", padx=(6, 10))
+
+        def make():
+            name = f"MTG Proxy Builder - calibration ({pg.get()}).pdf"
+            path = os.path.join(core.downloads_dir(), name)
+            try:
+                core.calibration_pdf(path, pg.get())
+            except Exception as ex:  # noqa: BLE001
+                messagebox.showerror("Print calibration", f"Could not create the test page:\n{ex}", parent=d)
+                return
+            self.set_status(f"Test page saved: {path}")
+            try:
+                os.startfile(path)
+            except Exception:  # noqa: BLE001
+                messagebox.showinfo("Print calibration", f"Test page saved:\n{path}", parent=d)
+
+        ttk.Button(row, text="Create test page", style="Accent.TButton", command=make).pack(side="left")
+
+        g = ttk.Frame(fr)
+        g.pack(fill="x", pady=(16, 0))
+        sx, sy = self._calib_scale()
+        va = tk.StringVar(value=f"{100 / sx:.1f}")
+        vb = tk.StringVar(value=f"{100 / sy:.1f}")
+        ttk.Label(g, text="Measured line A (horizontal)").grid(row=0, column=0, sticky="w", pady=3)
+        ttk.Entry(g, textvariable=va, width=8, font=self.F["body"]).grid(row=0, column=1, padx=8)
+        ttk.Label(g, text="mm").grid(row=0, column=2, sticky="w")
+        ttk.Label(g, text="Measured line B (vertical)").grid(row=1, column=0, sticky="w", pady=3)
+        ttk.Entry(g, textvariable=vb, width=8, font=self.F["body"]).grid(row=1, column=1, padx=8)
+        ttk.Label(g, text="mm").grid(row=1, column=2, sticky="w")
+        cur = ttk.Label(fr, style="Muted.TLabel")
+        cur.pack(anchor="w", pady=(10, 0))
+
+        def show():
+            x, y = self._calib_scale()
+            cur.config(text="Current correction: none (100 %)" if (x, y) == (1.0, 1.0) else
+                       f"Current correction: width {x * 100:.2f} %, height {y * 100:.2f} %")
+        show()
+
+        def apply():
+            try:
+                x, y = core.calibration_scale(float(va.get().replace(",", ".")), float(vb.get().replace(",", ".")))
+            except ValueError as ex:
+                messagebox.showerror("Print calibration", str(ex), parent=d)
+                return
+            core.save_settings(calib=[x, y])
+            show()
+            self.set_status("Print calibration saved. It is applied to every PDF export.")
+
+        def reset():
+            core.save_settings(calib=[1.0, 1.0])
+            va.set("100.0")
+            vb.set("100.0")
+            show()
+
+        bf = ttk.Frame(fr)
+        bf.pack(fill="x", side="bottom")
+        ttk.Button(bf, text="Close", command=d.destroy).pack(side="right")
+        ttk.Button(bf, text="Apply", style="Accent.TButton", command=apply).pack(side="right", padx=8)
+        ttk.Button(bf, text="Reset", command=reset).pack(side="left")
+
+    # ================================================================== Updates
+    def check_updates(self, manual=False):
+        def worker():
+            try:
+                res, err = core.check_update(), None
+            except Exception as ex:  # noqa: BLE001
+                res, err = None, ex
+            try:
+                self.after(0, lambda: self._update_result(res, err, manual))
+            except RuntimeError:
+                pass  # Fenster schon geschlossen
+
+        if manual:
+            self.set_status("Checking for updates…")
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _update_result(self, res, err, manual):
+        if not manual:
+            if not res or not res["newer"] or core.load_settings().get("skip_version") == res["version"]:
+                return
+        elif err:
+            self.set_status("Update check failed.")
+            messagebox.showwarning("Check for updates", f"Could not reach GitHub:\n{err}")
+            return
+        elif not res:
+            self.set_status("No published version found.")
+            messagebox.showinfo("Check for updates", "No published version was found yet.")
+            return
+        elif not res["newer"]:
+            self.set_status("You are up to date.")
+            messagebox.showinfo("Check for updates", f"You are using the latest version ({core.APP_VERSION}).")
+            return
+        self._update_dialog(res)
+
+    def _update_dialog(self, res):
+        d, fr = self._dialog("Update available", 560, 420)
+        ttk.Label(fr, text=f"Version {res['version']} is available", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(fr, text=f"You are using version {core.APP_VERSION}.", style="Muted.TLabel").pack(anchor="w",
+                                                                                                    pady=(4, 8))
+        txt = tk.Text(fr, wrap="word", height=8, font=self.F["body"], bg="#2b2b2b", fg="#eaeaea", relief="flat",
+                      padx=8, pady=8)
+        txt.insert("1.0", res["notes"].strip() or "No release notes.")
+        txt.config(state="disabled")
+        txt.pack(fill="both", expand=True)
+        can_install = bool(getattr(sys, "frozen", False) and res.get("url"))
+        ttk.Label(fr, style="Muted.TLabel", wraplength=int(500 * self.f), justify="left", text=(
+            "“Update now” downloads the new version, closes the app (your session is saved) and restarts it."
+            if can_install else "Open the download page to get the new version.")).pack(anchor="w", pady=(8, 0))
+        bf = ttk.Frame(fr)
+        bf.pack(fill="x", pady=(12, 0))
+
+        def skip():
+            core.save_settings(skip_version=res["version"])
+            d.destroy()
+
+        def now():
+            d.destroy()
+            if can_install:
+                self._install_update(res)
+            else:
+                webbrowser.open(res["page"])
+
+        ttk.Button(bf, text="Update now" if can_install else "Open download page", style="Accent.TButton",
+                   command=now).pack(side="right")
+        ttk.Button(bf, text="Later", command=d.destroy).pack(side="right", padx=8)
+        ttk.Button(bf, text="Skip this version", command=skip).pack(side="left")
+
+    def _install_update(self, res):
+        def done(path, err):
+            if err:
+                self._busy_off("Update failed.")
+                if messagebox.askyesno("Update", f"The update could not be downloaded:\n{err}\n\n"
+                                                 "Open the download page instead?"):
+                    webbrowser.open(res["page"])
+                return
+            self._busy_off("Restarting with the new version…")
+            try:
+                core.install_update(path, sys.executable)
+            except Exception as ex:  # noqa: BLE001
+                messagebox.showerror("Update", f"The update could not be installed:\n{ex}")
+                return
+            self._on_close()
+
+        self.run_bg(lambda: core.download_update(res["url"], lambda dn, t: self._progress(
+            dn >> 20, max(1, t >> 20), "Downloading update, MB")), done, f"Downloading version {res['version']}…", determinate=True)
 
     def report_bug(self):
         if getattr(self, "_bug_win", None) and self._bug_win.winfo_exists():
@@ -2677,6 +2927,13 @@ def selftest(out_dir: str):
         log.append(f"ok pdf pages={n}")
         tok = core.make_token("Selftest", ["G"], "Token Creature — Elf", "1", "1", "{T}: Add {G}.")
         log.append(f"ok token {core.render_card(tok).size}")
+        n = core.export_pdf(es + [f], os.path.join(out_dir, "selftest_duplex.pdf"), duplex=True,
+                            back_image=art_path, scale=(1.01, 0.99))
+        log.append(f"ok duplex pages={n}")
+        core.calibration_pdf(os.path.join(out_dir, "selftest_calibration.pdf"), "Letter")
+        log.append("ok calibration")
+        _, dl = core.fetch_deck("https://edhrec.com/average-decks/atraxa-praetors-voice")
+        log.append(f"ok edhrec lines={len(dl)}")
         log.append(f"theme={'ok' if sv_ttk else 'missing'} dnd={'ok' if TkinterDnD else 'missing'}")
     except Exception:  # noqa: BLE001
         log.append(traceback.format_exc())

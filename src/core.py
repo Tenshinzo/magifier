@@ -768,21 +768,55 @@ def layout(page: str, bleed_mm: float, gap_mm: float):
 CUT_STYLES = {"solid": "Solid", "dashed": "Dashed", "dotted": "Dotted"}
 
 
-def page_plan(entries: list[CardEntry], page: str, bleed_mm: float, gap_mm: float) -> dict:
-    """Seitenaufteilung: je Seite eine Liste (Karte, x_mm, y_mm von oben) der Kartenecke inkl. Beschnitt."""
+def duplex_items(entries: list[CardEntry]) -> list[tuple]:
+    """(Vorderseite, Rückseite oder None) je gedruckter Karte. Die zweite Seite einer doppelseitigen Karte
+    wird zur Rückseite ihrer Vorderseite und nicht mehr als eigene Karte gedruckt."""
+    used, out = set(), []
+    for i, e in enumerate(entries):
+        if id(e) in used:
+            continue
+        back = None
+        if e.set_code and not (e.info.get("face_index") or 0):
+            for f in entries[i + 1:]:
+                if (id(f) not in used and f.set_code == e.set_code and f.number == e.number
+                        and (f.info.get("face_index") or 0) == 1):
+                    back = f
+                    used.add(id(f))
+                    break
+        out += [(e, back)] * max(0, int(e.copies))
+    return out
+
+
+def page_plan(entries: list[CardEntry], page: str, bleed_mm: float, gap_mm: float, duplex: bool = False) -> dict:
+    """Seitenaufteilung: je Seite eine Liste (Karte, x_mm, y_mm von oben) der Kartenecke inkl. Beschnitt.
+    duplex: Rückseiten doppelseitiger Karten nicht als eigene Karten (plan["backs"] je Karte)."""
     cols, rows, pw_mm, ph_mm, cw, ch = layout(page, bleed_mm, gap_mm)
     if cols < 1 or rows < 1:
         raise ValueError("With these settings no card fits on the page.")
     per = cols * rows
     x0 = (pw_mm - (cols * cw + (cols - 1) * gap_mm)) / 2
     y0 = (ph_mm - (rows * ch + (rows - 1) * gap_mm)) / 2
-    items = [e for e in entries for _ in range(max(0, int(e.copies)))]
+    if duplex:
+        pairs = duplex_items(entries)
+        items, backs = [f for f, _ in pairs], [b for _, b in pairs]
+    else:
+        items, backs = [e for e in entries for _ in range(max(0, int(e.copies)))], []
     pages = []
     for p in range(0, len(items), per):
         pages.append([(e, x0 + (i % cols) * (cw + gap_mm), y0 + (i // cols) * (ch + gap_mm))
                       for i, e in enumerate(items[p:p + per])])
     return {"cols": cols, "rows": rows, "pw": pw_mm, "ph": ph_mm, "cw": cw, "ch": ch, "x0": x0, "y0": y0,
-            "gap": gap_mm, "bleed": bleed_mm, "pages": pages}
+            "gap": gap_mm, "bleed": bleed_mm, "pages": pages, "backs": backs, "per": per}
+
+
+def card_back_image(path: str) -> Image.Image:
+    """Eigene Kartenrückseite: auf Kartenformat zugeschnitten (füllend, mittig)."""
+    img = Image.open(path).convert("RGB")
+    tw, th = frame.W, frame.H
+    s = max(tw / img.width, th / img.height)
+    img = img.resize((max(tw, round(img.width * s)), max(th, round(img.height * s))), Image.LANCZOS)
+    l, t = (img.width - tw) // 2, (img.height - th) // 2
+    return img.crop((l, t, l + tw, t + th))
 
 
 def cut_segments(plan: dict, n: int, marks: bool, lines: bool):
@@ -839,38 +873,53 @@ def _hex_rgb(col: str) -> tuple:
 def export_pdf(entries: list[CardEntry], path: str, page: str = "A4", bleed_mm: float = 1.0,
                gap_mm: float = 0.0, cut_marks: bool = True, lossless: bool = False,
                progress=None, cut_lines: bool = False, cut_color: str = "#ffffff",
-               cut_style: str = "dashed") -> int:
-    plan = page_plan(entries, page, bleed_mm, gap_mm)
+               cut_style: str = "dashed", duplex: bool = False, back_image: str | None = None,
+               scale: tuple = (1.0, 1.0)) -> int:
+    """duplex: nach jeder Seite eine gespiegelte Rückseite (Wenden an der langen Kante) mit den Rückseiten
+    doppelseitiger Karten bzw. back_image. scale: Korrektur aus der Druckkalibrierung (x, y)."""
+    plan = page_plan(entries, page, bleed_mm, gap_mm, duplex)
     if not plan["pages"]:
         raise ValueError("No cards to export.")
-    ph_mm, cw, ch = plan["ph"], plan["cw"], plan["ch"]
+    pw_mm, ph_mm, cw, ch = plan["pw"], plan["ph"], plan["cw"], plan["ch"]
     total = sum(len(p) for p in plan["pages"])
+    back_img = None
+    if duplex and back_image and os.path.exists(back_image):
+        back_img = card_back_image(back_image)
 
     c = pdfcanvas.Canvas(path, pagesize=PAGE_SIZES[page])
     c.setTitle("MTG Proxies")
     c.setCreator(APP_NAME)
-    rendered: dict[int, ImageReader] = {}
+    rendered: dict = {}
     done = 0
+    sx, sy = scale if scale else (1.0, 1.0)
+
+    def begin_page():  # Kalibrierung: um die Seitenmitte skalieren
+        if abs(sx - 1) > 1e-4 or abs(sy - 1) > 1e-4:
+            c.translate(pw_mm * mm / 2, ph_mm * mm / 2)
+            c.scale(sx, sy)
+            c.translate(-pw_mm * mm / 2, -ph_mm * mm / 2)
 
     def stroke(segs):
         for x1, y1, x2, y2 in segs:
             c.line(x1 * mm, (ph_mm - y1) * mm, x2 * mm, (ph_mm - y2) * mm)
 
-    for chunk in plan["pages"]:
+    def reader(key, make):
+        if key not in rendered:
+            img = make()
+            img = add_bleed(img, round(bleed_mm / CARD_W_MM * img.width))
+            buf = io.BytesIO()
+            if lossless:
+                img.save(buf, "PNG", optimize=False)
+            else:
+                img.save(buf, "JPEG", quality=95, subsampling=0, dpi=(300, 300))
+            buf.seek(0)
+            rendered[key] = ImageReader(buf)
+        return rendered[key]
+
+    for pi, chunk in enumerate(plan["pages"]):
+        begin_page()
         for e, x, y_top in chunk:
-            key = id(e)
-            if key not in rendered:
-                img = render_card(e)
-                bleed_px = round(bleed_mm / CARD_W_MM * img.width)
-                img = add_bleed(img, bleed_px)
-                buf = io.BytesIO()
-                if lossless:
-                    img.save(buf, "PNG", optimize=False)
-                else:
-                    img.save(buf, "JPEG", quality=95, subsampling=0, dpi=(300, 300))
-                buf.seek(0)
-                rendered[key] = ImageReader(buf)
-            c.drawImage(rendered[key], x * mm, (ph_mm - y_top - ch) * mm, cw * mm, ch * mm)
+            c.drawImage(reader(id(e), lambda: render_card(e)), x * mm, (ph_mm - y_top - ch) * mm, cw * mm, ch * mm)
             done += 1
             if progress:
                 progress(done, total)
@@ -895,8 +944,20 @@ def export_pdf(entries: list[CardEntry], path: str, page: str = "A4", bleed_mm: 
             c.setDash([])
             stroke(mk)
         c.showPage()
+        if duplex:  # Rückseite: Spalten gespiegelt, damit jede Rückseite hinter ihrer Vorderseite liegt
+            begin_page()
+            for i, (e, x, y_top) in enumerate(chunk):
+                b = plan["backs"][pi * plan["per"] + i]
+                if b is not None:
+                    r = reader(id(b), lambda: render_card(b))
+                elif back_img is not None:
+                    r = reader("back", lambda: back_img.copy())
+                else:
+                    continue
+                c.drawImage(r, (pw_mm - x - cw) * mm, (ph_mm - y_top - ch) * mm, cw * mm, ch * mm)
+            c.showPage()
     c.save()
-    return len(plan["pages"])
+    return len(plan["pages"]) * (2 if duplex else 1)
 
 
 def _pil_segment(draw, seg, k, col, style, width):
@@ -925,10 +986,10 @@ def _pil_segment(draw, seg, k, col, style, width):
 
 def render_page_preview(entries: list[CardEntry], page: str, bleed_mm: float, gap_mm: float, cut_marks: bool,
                         cut_lines: bool, cut_color: str, cut_style: str, page_index: int, px_per_mm: float,
-                        card_image):
-    """Druckvorschau einer PDF-Seite. card_image(entry, w_px, h_px) liefert das Kartenbild inkl. Beschnitt.
-    Rückgabe: (Bild, [(Karte, x, y, w, h) in Pixeln], Seitenzahl)."""
-    plan = page_plan(entries, page, bleed_mm, gap_mm)
+                        card_image, duplex: bool = False):
+    """Druckvorschau einer PDF-Seite (Vorderseiten). card_image(entry, w_px, h_px) liefert das Kartenbild
+    inkl. Beschnitt. Rückgabe: (Bild, [(Karte, x, y, w, h) in Pixeln], Seitenzahl)."""
+    plan = page_plan(entries, page, bleed_mm, gap_mm, duplex)
     k = px_per_mm
     img = Image.new("RGB", (max(1, round(plan["pw"] * k)), max(1, round(plan["ph"] * k))), (255, 255, 255))
     n_pages = len(plan["pages"])
@@ -971,8 +1032,54 @@ class DeckLine:
     number: str | None = None
 
 
+DECK_SITES = "Moxfield, Archidekt, TappedOut, Deckstats, EDHREC"
+_DECK_URL_RE = re.compile(r"(moxfield\.com/decks/|archidekt\.com/decks/|tappedout\.net/mtg-decks/|"
+                          r"deckstats\.net/decks/|edhrec\.com/(?:average-decks|commanders|deckpreview)/|"
+                          r"mtggoldfish\.com/(?:deck|archetype)/)", re.I)
+
+
 def is_deck_url(text: str) -> bool:
-    return bool(re.search(r"(moxfield\.com/decks/|archidekt\.com/decks/)", text, re.I))
+    return bool(_DECK_URL_RE.search(text or ""))
+
+
+def _text_get(url: str) -> str:
+    try:
+        r = _session.get(url, timeout=30)
+    except requests.RequestException as e:
+        raise ScryfallError(f"Network error: {e}") from e
+    if r.status_code == 404:
+        raise ScryfallError("Deck not found (private or deleted?).")
+    if r.status_code != 200:
+        raise ScryfallError(f"Deck could not be loaded (HTTP {r.status_code}).")
+    return r.text
+
+
+_SECTION_HEADS = {"commander": "commander", "commanders": "commander", "companion": "commander",
+                  "deck": "main", "mainboard": "main", "main": "main", "sideboard": "side",
+                  "maybeboard": "maybe", "maybe": "maybe", "tokens": "token"}
+
+
+def parse_text_lines(lines: list[str], default_board: str = "") -> list[tuple]:
+    """Zeilen einer Textliste (Arena, MTGO, Moxfield-Export …) → (Anzahl, Name, Set, Nummer, Abschnitt).
+    Abschnitte wie „Commander“, „Sideboard“ oder „SB: 1 Karte“ werden erkannt."""
+    board, out = default_board, []
+    for raw in lines:
+        s = raw.strip()
+        key = re.sub(r"\s*\(\d+\)$", "", s.rstrip(":")).strip().lower()
+        if key in _SECTION_HEADS:
+            board = _SECTION_HEADS[key]
+            continue
+        sb = re.match(r"^SB:\s*", s, re.I)
+        p = parse_text_line(s[sb.end():] if sb else s)
+        if p:
+            out.append(p + ("side" if sb else board,))
+    return out
+
+
+def lines_from_text(text: str, default_board: str = "main") -> list[DeckLine]:
+    import html as _html
+    return [DeckLine(q, n, b, None, s, num) for q, n, s, num, b in
+            parse_text_lines(_html.unescape(text).splitlines(), default_board) if "://" not in n]
 
 
 def _plain_get(url: str) -> dict:
@@ -1037,7 +1144,79 @@ def fetch_deck(url: str) -> tuple[str, list[DeckLine]]:
                                   ed.get("editioncode"), c.get("collectorNumber")))
         return j.get("name", "Archidekt deck"), lines
 
-    raise ScryfallError("Only links from moxfield.com/decks/… or archidekt.com/decks/… are supported.")
+    m = re.search(r"tappedout\.net/mtg-decks/([A-Za-z0-9_\-]+)", url)
+    if m:
+        import html as _html
+        j = _plain_get(f"https://tappedout.net/api/deck/widget/?deck={m.group(1)}")
+        lines = []
+        for sec in re.split(r"<h3[^>]*>", j.get("board") or "")[1:]:
+            head = sec.split("<", 1)[0].strip().lower()
+            board = ("commander" if head.startswith(("commander", "companion")) else
+                     "side" if head.startswith("sideboard") else
+                     "maybe" if head.startswith(("maybeboard", "acquire")) else "main")
+            for li in sec.split("<li")[1:]:
+                q = re.search(r">\s*(\d+)x", li)
+                n = re.search(r'class="card-link[^"]*"[^>]*>([^<]+)</a>', li)
+                if n:
+                    lines.append(DeckLine(int(q.group(1)) if q else 1, _html.unescape(n.group(1)).strip(), board))
+        if not lines:
+            lines = lines_from_text("\n".join((j.get("cards") or "").split("||")))
+        if not lines:
+            raise ScryfallError("This TappedOut deck is empty or private.")
+        return _html.unescape(j.get("title") or "TappedOut deck"), lines
+
+    m = re.search(r"edhrec\.com/(average-decks|commanders|deckpreview)/([^?#]+)", url)
+    if m:
+        kind = "deckpreview" if m.group(1) == "deckpreview" else "average-decks"
+        j = _plain_get(f"https://json.edhrec.com/pages/{kind}/{m.group(2).strip('/')}.json")
+        deck = j.get("deck") or {}
+        lines = [DeckLine(1, n, "commander") for n in deck.get("commander") or []]
+        cards = deck.get("cards")
+        if isinstance(cards, dict):
+            for group in cards.values():
+                for item in group:
+                    name, qty = (item[0], item[1]) if isinstance(item, (list, tuple)) else (item, 1)
+                    lines.append(DeckLine(int(qty), name, "main"))
+        elif isinstance(cards, list):
+            lines += lines_from_text("\n".join(str(c) for c in cards))
+        elif isinstance(j.get("cards"), list):
+            lines += lines_from_text("\n".join(str(c) for c in j["cards"]))
+        if len(lines) <= len(deck.get("commander") or []):
+            raise ScryfallError("No deck list found on this EDHREC page. Use an “Average deck” page.")
+        return j.get("header") or "EDHREC deck", lines
+
+    if "deckstats.net/decks/" in url.lower():
+        m = re.search(r"deckstats\.net/decks/(\d+)/(\d+)-([^/?#\s]*)", url, re.I)
+        if not m:  # Kurzlink ohne Benutzer-ID: auf der Seite nach dem vollständigen Link suchen
+            s = re.search(r"deckstats\.net/decks/(\d+)-", url, re.I)
+            page = _text_get(url if "://" in url else "https://" + url) if s else ""
+            m = s and re.search(rf"deckstats\.net/decks/(\d+)/({s.group(1)})-([^/?#\s\"']*)", page)
+        if not m:
+            raise ScryfallError("Deckstats link not recognized. Open the deck and copy the link from the "
+                                "address bar (…/decks/<user>/<deck>-name/…).")
+        txt = _text_get(f"https://deckstats.net/decks/{m.group(1)}/{m.group(2)}-{m.group(3)}/en"
+                        f"?include_comments=0&export_txt=1")
+        if "<html" in txt[:500].lower():
+            raise ScryfallError("Deckstats did not return a list for this deck (private?).")
+        rows = []
+        for l in txt.splitlines():
+            s = l.strip()
+            if s.rstrip(":").lower() in _SECTION_HEADS:
+                rows.append(s)
+            elif re.match(r"\d", s):  # „1 [SLD] Name“ → „1 Name (SLD)“, Kategorie-Überschriften überspringen
+                c = re.match(r"(\d+)\s*x?\s+\[([A-Za-z0-9]{2,6})(?:#([^\]]+))?\]\s*(.+)", s)
+                rows.append(f"{c.group(1)} {c.group(4)} ({c.group(2)})" + (f" {c.group(3)}" if c.group(3) else "")
+                            if c else s)
+        lines = lines_from_text("\n".join(rows))
+        if not lines:
+            raise ScryfallError("This Deckstats deck is empty or private.")
+        return m.group(3).replace("-", " ").strip().title() or "Deckstats deck", lines
+
+    if "mtggoldfish.com" in url.lower():
+        raise ScryfallError("MTGGoldfish does not allow apps to download decks. On the deck page click "
+                            "“Copy to clipboard” (or Download → Arena), then use File → Paste card list.")
+
+    raise ScryfallError(f"Supported deck links: {DECK_SITES}.")
 
 
 _LINE_RE = re.compile(
@@ -1314,3 +1493,191 @@ def load_project(path: str) -> tuple[list[CardEntry], dict]:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)
     return [CardEntry.from_json(d) for d in data.get("cards", [])], data.get("settings", {})
+
+
+# --------------------------------------------------------------------------- #
+# Druckkalibrierung
+# --------------------------------------------------------------------------- #
+def downloads_dir() -> str:
+    """Downloads-Ordner des Benutzers (auch wenn er verschoben wurde)."""
+    try:
+        import ctypes
+        import uuid
+        guid = (ctypes.c_byte * 16).from_buffer_copy(uuid.UUID("{374DE290-123F-4565-9164-39C4925E467B}").bytes_le)
+        p = ctypes.c_wchar_p()
+        if ctypes.windll.shell32.SHGetKnownFolderPath(ctypes.byref(guid), 0, None, ctypes.byref(p)) == 0:
+            path = p.value
+            ctypes.windll.ole32.CoTaskMemFree(p)
+            if path and os.path.isdir(path):
+                return path
+    except Exception:  # noqa: BLE001
+        pass
+    d = os.path.join(os.path.expanduser("~"), "Downloads")
+    return d if os.path.isdir(d) else os.path.expanduser("~")
+
+
+CALIB_LEN = 100.0  # gemessene Strecken A (waagerecht) und B (senkrecht) in mm
+
+
+def calibration_pdf(path: str, page: str = "A4") -> str:
+    """Testseite mit Linealen und einer Karte in Sollgröße (ohne Korrektur gedruckt)."""
+    pw, ph = PAGE_SIZES[page]
+    ph_mm = ph / mm
+    c = pdfcanvas.Canvas(path, pagesize=(pw, ph))
+    c.setTitle("MTG Proxy Builder – print calibration")
+    c.setCreator(APP_NAME)
+
+    def Y(y):  # mm von oben → PDF-Koordinate
+        return (ph_mm - y) * mm
+
+    c.setFont("Helvetica-Bold", 15)
+    c.drawString(18 * mm, Y(20), f"MTG Proxy Builder – print calibration ({page})")
+    c.setFont("Helvetica", 9.5)
+    for i, t in enumerate((
+            "1. Print this page with “Actual size” / 100 % (scaling and “Fit to page” off).",
+            "2. Measure line A (horizontal) and line B (vertical) with a ruler. Both should be exactly 100 mm.",
+            "3. Enter the measured lengths in the app (Help → Print calibration…). The app then corrects",
+            "    every PDF export for your printer. If both are 100 mm, your printer is already exact.")):
+        c.drawString(18 * mm, Y(29 + i * 5), t)
+
+    def ruler(x, y, length, vertical):
+        c.setLineWidth(0.25)
+        for v in range(int(length) + 1):
+            tl = 5 if v % 10 == 0 else 3 if v % 5 == 0 else 1.6
+            if vertical:
+                c.line(x * mm, Y(y + v), (x + tl) * mm, Y(y + v))
+            else:
+                c.line((x + v) * mm, Y(y), (x + v) * mm, Y(y + tl))
+            if v % 10 == 0:
+                c.setFont("Helvetica", 6.5)
+                if vertical:
+                    c.drawString((x + 6) * mm, Y(y + v) - 2.2, str(v // 10))
+                else:
+                    c.drawCentredString((x + v) * mm, Y(y + 8), str(v // 10))
+        c.setFont("Helvetica", 6.5)
+        if vertical:
+            c.drawString((x + 6) * mm, Y(y + length + 4), "cm")
+        else:
+            c.drawString((x + length + 2) * mm, Y(y + 8), "cm")
+
+    # Strecke A (waagerecht) mit Lineal
+    c.setLineWidth(1.2)
+    c.line(30 * mm, Y(58), (30 + CALIB_LEN) * mm, Y(58))
+    c.setLineWidth(0.6)
+    for xx in (30, 30 + CALIB_LEN):
+        c.line(xx * mm, Y(54), xx * mm, Y(62))
+    c.setFont("Helvetica-Bold", 11)
+    c.drawString((30 + CALIB_LEN + 4) * mm, Y(59.5), "A = 100 mm")
+    ruler(30, 66, 150, False)
+
+    # Strecke B (senkrecht) mit Lineal
+    c.setLineWidth(1.2)
+    c.line(24 * mm, Y(90), 24 * mm, Y(90 + CALIB_LEN))
+    c.setLineWidth(0.6)
+    for yy in (90, 90 + CALIB_LEN):
+        c.line(20 * mm, Y(yy), 28 * mm, Y(yy))
+    c.saveState()
+    c.translate(20 * mm, Y(90 + CALIB_LEN / 2))
+    c.rotate(90)
+    c.setFont("Helvetica-Bold", 11)
+    c.drawCentredString(0, 0, "B = 100 mm")
+    c.restoreState()
+    ruler(32, 90, 170, True)
+
+    # Karte in Sollgröße
+    cx, cy = 70, 100
+    c.setLineWidth(0.5)
+    c.roundRect(cx * mm, Y(cy + CARD_H_MM), CARD_W_MM * mm, CARD_H_MM * mm, 3 * mm)
+    c.setFont("Helvetica-Bold", 10)
+    c.drawCentredString((cx + CARD_W_MM / 2) * mm, Y(cy + CARD_H_MM / 2 - 2), "63 × 88 mm")
+    c.setFont("Helvetica", 8)
+    c.drawCentredString((cx + CARD_W_MM / 2) * mm, Y(cy + CARD_H_MM / 2 + 3), "A real Magic card")
+    c.drawCentredString((cx + CARD_W_MM / 2) * mm, Y(cy + CARD_H_MM / 2 + 7), "should fit this outline exactly.")
+    c.setFont("Helvetica", 8)
+    c.drawString(18 * mm, Y(ph_mm - 12), "Tip: measure from the middle of one end mark to the middle of the other. "
+                                       "0.5 mm accuracy is enough.")
+    c.showPage()
+    c.save()
+    return path
+
+
+def calibration_scale(measured_a: float, measured_b: float) -> tuple:
+    """Korrekturfaktoren aus den gemessenen Strecken (Soll 100 mm)."""
+    def f(v):
+        if not 80 <= v <= 120:
+            raise ValueError("Please enter the measured length in millimetres (about 100).")
+        return round(CALIB_LEN / v, 5)
+    return f(measured_a), f(measured_b)
+
+
+# --------------------------------------------------------------------------- #
+# Updates (GitHub Releases)
+# --------------------------------------------------------------------------- #
+def _ver(s: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", s or "")[:3]) or (0,)
+
+
+def check_update(timeout: float = 8) -> dict | None:
+    """Neueste Version auf GitHub. None, wenn es (noch) keine öffentliche Version gibt."""
+    r = _session.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest", timeout=timeout,
+                     headers={"Accept": "application/vnd.github+json"})
+    if r.status_code != 200:
+        return None
+    j = r.json()
+    tag = j.get("tag_name") or ""
+    asset = next((a for a in j.get("assets") or [] if (a.get("name") or "").lower().endswith(".exe")), None)
+    return {"newer": _ver(tag) > _ver(APP_VERSION), "version": tag.lstrip("vV"), "notes": j.get("body") or "",
+            "page": j.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases",
+            "url": asset and asset.get("browser_download_url"), "size": (asset or {}).get("size") or 0}
+
+
+UPDATE_DIR = os.path.join(APP_DIR, "update")
+
+
+def download_update(url: str, progress=None) -> str:
+    os.makedirs(UPDATE_DIR, exist_ok=True)
+    path = os.path.join(UPDATE_DIR, "MTG Proxy Builder (update).exe")
+    try:
+        with _session.get(url, stream=True, timeout=60) as r:
+            r.raise_for_status()
+            total, done = int(r.headers.get("content-length") or 0), 0
+            with open(path + ".part", "wb") as f:
+                for chunk in r.iter_content(1 << 16):
+                    f.write(chunk)
+                    done += len(chunk)
+                    if progress and total:
+                        progress(done, total)
+    except requests.RequestException as e:
+        raise ScryfallError(f"Download failed: {e}") from e
+    if total and done != total:
+        raise ScryfallError("Download incomplete, please try again.")
+    os.replace(path + ".part", path)
+    return path
+
+
+def install_update(new_exe: str, current_exe: str):
+    """Ersetzt die laufende .exe nach dem Beenden durch new_exe und startet sie neu (Hilfsskript)."""
+    import subprocess
+    bat = os.path.join(UPDATE_DIR, "update.bat")
+    script = (
+        "@echo off\r\n"
+        "set n=0\r\n"
+        ":retry\r\n"
+        "timeout /t 1 /nobreak >nul\r\n"
+        f'move /y "{new_exe}" "{current_exe}" >nul 2>&1 && goto ok\r\n'
+        "set /a n+=1\r\n"
+        "if %n% lss 60 goto retry\r\n"
+        f'start "" "{new_exe}"\r\n'
+        "goto end\r\n"
+        ":ok\r\n"
+        f'start "" "{current_exe}"\r\n'
+        ":end\r\n"
+        'del "%~f0"\r\n')
+    with open(bat, "w", encoding="oem", errors="replace") as f:
+        f.write(script)
+    env = dict(os.environ)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # neue .exe als eigenständige Instanz starten
+    for k in [k for k in env if k.startswith("_MEI") or k.startswith("_PYI")]:
+        env.pop(k, None)
+    subprocess.Popen(["cmd", "/c", bat], env=env, close_fds=True,
+                     creationflags=0x08000000 | 0x00000200)  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP

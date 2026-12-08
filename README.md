@@ -12,9 +12,12 @@ one file, no installation needed.
 
 1. **Add cards:** paste a Scryfall link (e.g. `https://scryfall.com/card/khm/9/doomskar`) and press Enter.
    Card names (`Lightning Bolt`) and `set number` (`lea 232`) work too.
-   **Import deck…** loads a public deck from **Moxfield** or **Archidekt** (commander, main deck, sideboard and
-   maybeboard selectable; basic lands optional). A deck link in the input field opens the dialog directly.
-   **Paste list…** takes a whole deck list, e.g. `4 Lightning Bolt` or `1 Sol Ring (C21) 263`.
+   **Import deck…** loads a public deck from **Moxfield**, **Archidekt**, **TappedOut**, **Deckstats** or an
+   **EDHREC** average deck (commander, main deck, sideboard and maybeboard selectable; basic lands optional;
+   *Include tokens* adds the tokens the deck creates). A deck link in the input field opens the dialog directly.
+   **Paste list…** takes a whole deck list, e.g. `4 Lightning Bolt` or `1 Sol Ring (C21) 263` – exports from
+   MTG Arena, MTGO and MTGGoldfish work, including Commander/Sideboard sections.
+   *Change printing…* picks another printing of a card, *Generate Token…* creates your own token.
    Double-faced cards are added as two entries (front and back).
 2. **Your artwork:** select a card, then **drop an image onto the card**, click the image area, use
    *Choose image…* or press **Ctrl+V**.
@@ -33,8 +36,13 @@ one file, no installation needed.
 
 **When printing, always choose “Actual size” or 100 %**, not “Fit to page”.
 
-- *Bleed* extends the card border by x mm on all sides so no white edges remain after cutting.
-  The crop marks at the page edge show the exact card edge (63 × 88 mm).
+- *Bleed* extends the card border by x mm on all sides so no white edges remain after cutting (1 mm at home,
+  3 mm for print services). The crop marks at the page edge show the exact card edge (63 × 88 mm).
+- *Double-sided* adds mirrored back pages (flip on long edge): real back faces for double-faced cards, your own
+  *Card back…* image for the rest.
+- **Help → Print calibration…** creates a test page in Downloads; enter the measured lengths and every export is
+  corrected for your printer.
+- **Updates:** the app checks GitHub Releases on start and can update itself (Help → Check for updates…).
 - **Undo / Redo** (Ctrl+Z / Ctrl+Y) covers image edits, the image area and changes to the card list.
 - **Sessions:** everything is saved automatically (card list, placement, custom names, settings and copies of
   your images) in `%LOCALAPPDATA%\MTGProxyBuilder\sessions`. The last session opens on start.
