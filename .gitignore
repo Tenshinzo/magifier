@@ -1,0 +1,33 @@
+# Python / venv
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# PyInstaller (Build-Ausgabe, .spec wird von build.ps1 erzeugt)
+build/
+dist/
+*.spec
+
+# Gespeicherte Sitzungen, eigene Bilder, Exporte
+*.mtgproxy
+*.pdf
+selftest*/
+selftest.log
+/*.png
+/*.jpg
+/*.jpeg
+/*.webp
+
+# Editor / System
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+desktop.ini
+
+# Geheimnisse
+.env
+*.env
+*.key
+*.pem
