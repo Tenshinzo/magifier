@@ -29,10 +29,10 @@ except Exception:  # noqa: BLE001
     BaseTk = tk.Tk
 
 IMG_TYPES = [("Images", "*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff"), ("All files", "*.*")]
-BG = "#1c1c1c"
-STAGE_BG = (24, 24, 27)
-ACCENT = "#57c8ff"
-MUTED = "#9a9a9a"
+BG = "#0f1a29"
+STAGE_BG = (11, 20, 33)
+ACCENT = "#86aed6"
+MUTED = "#8899ad"
 THUMB_W = 36
 
 
@@ -93,9 +93,9 @@ class Tooltip:
         tw = tk.Toplevel(self.w)
         tw.wm_overrideredirect(True)
         tw.attributes("-topmost", True)
-        fr = tk.Frame(tw, bg="#3a3a3f", bd=0)
+        fr = tk.Frame(tw, bg="#34506f", bd=0)
         fr.pack()
-        tk.Label(fr, text=self.text, justify="left", wraplength=int(320 * f), bg="#2b2b30", fg="#ececec",
+        tk.Label(fr, text=self.text, justify="left", wraplength=int(320 * f), bg="#172840", fg="#e3eaf3",
                  font=uf("Segoe UI", 10), padx=int(10 * f), pady=int(7 * f)).pack(padx=1, pady=1)
         tw.update_idletasks()
         x = self.w.winfo_rootx() + int(8 * f)
@@ -132,6 +132,10 @@ class App(BaseTk):
         except Exception:  # noqa: BLE001
             pass
         if sv_ttk:
+            # Sun-Valley-Theme in gedecktem Blaupausen-Blau (erzeugt von tools/make_blueprint_theme.py)
+            bp = resource_path(os.path.join("theme_bp", "sv.tcl"))
+            if os.path.exists(bp):
+                sv_ttk.TCL_THEME_FILE_PATH = bp
             sv_ttk.set_theme("dark")
         self._dark_titlebar()
 
@@ -177,14 +181,16 @@ class App(BaseTk):
             hwnd = ctypes.windll.user32.GetParent(self.winfo_id())
             val = ctypes.c_int(1)
             ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 20, ctypes.byref(val), ctypes.sizeof(val))
+            cap = ctypes.c_int(0x29 << 16 | 0x1A << 8 | 0x0F)  # BGR von #0f1a29
+            ctypes.windll.dwmapi.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(cap), ctypes.sizeof(cap))
         except Exception:  # noqa: BLE001
             pass
 
     # Schriften (Punktgrößen bei Faktor 1.0); werden mit der gewählten Schriftgröße skaliert
     FONT_SPECS = {
-        "title": ("Segoe UI Semibold", 19), "sub": ("Segoe UI", 10), "section": ("Segoe UI Semibold", 12),
-        "muted": ("Segoe UI", 10), "cardname": ("Segoe UI Semibold", 15), "big": ("Segoe UI Semibold", 13),
-        "body": ("Segoe UI", 11), "bodybig": ("Segoe UI", 12), "heading": ("Segoe UI Semibold", 10),
+        "title": ("Bahnschrift SemiBold", 20), "sub": ("Segoe UI", 10), "section": ("Bahnschrift SemiBold", 12),
+        "muted": ("Segoe UI", 10), "cardname": ("Bahnschrift SemiBold", 15), "big": ("Segoe UI Semibold", 13),
+        "body": ("Segoe UI", 11), "bodybig": ("Segoe UI", 12), "heading": ("Bahnschrift SemiBold", 10),
         "stage": ("Segoe UI Semibold", 15), "stagesmall": ("Segoe UI", 11), "mono": ("Consolas", 11),
     }
     # Pixelgrößen der Sun-Valley-Schriften (werden sonst nicht mit der Bildschirmskalierung vergrößert)
@@ -237,6 +243,86 @@ class App(BaseTk):
     @property
     def thumb_w(self):
         return int(THUMB_W * self.f * self.ui_scale)
+
+    def _blueprint(self, cw, ch):
+        """Hintergrund der Vorschau: dunkles Blaupausen-Blau mit feinem Raster (zwischengespeichert)."""
+        key = (cw, ch)
+        if getattr(self, "_bp_key", None) != key:
+            img = Image.new("RGB", (cw, ch), STAGE_BG)
+            d = ImageDraw.Draw(img)
+            step = max(8, int(16 * self.f))
+            minor, major = (16, 28, 44), (22, 38, 58)
+            for i, x in enumerate(range(0, cw, step)):
+                d.line((x, 0, x, ch), fill=major if i % 5 == 0 else minor)
+            for i, y in enumerate(range(0, ch, step)):
+                d.line((0, y, cw, y), fill=major if i % 5 == 0 else minor)
+            self._bp_img, self._bp_key = img, key
+        return self._bp_img.copy()
+
+    def _scrollable(self, parent):
+        """Senkrecht scrollbarer Bereich (Scrollleiste nur, wenn der Inhalt nicht passt)."""
+        bg = ttk.Style(self).lookup("Card.TFrame", "background") or BG
+        cv = tk.Canvas(parent, highlightthickness=0, bd=0, bg=bg)
+        sb = ttk.Scrollbar(parent, orient="vertical", command=cv.yview)
+        inner = ttk.Frame(cv, style="Card.TFrame")
+        win = cv.create_window(0, 0, window=inner, anchor="nw")
+        cv.configure(yscrollcommand=sb.set)
+        cv.pack(side="left", fill="both", expand=True)
+
+        def sync(_e=None):
+            cv.itemconfigure(win, width=cv.winfo_width())
+            cv.configure(scrollregion=(0, 0, cv.winfo_width(), inner.winfo_reqheight()))
+            need = inner.winfo_reqheight() > cv.winfo_height() + 1
+            if need and not sb.winfo_manager():
+                sb.pack(side="right", fill="y", padx=(4, 0), before=cv)
+            elif not need and sb.winfo_manager():
+                sb.pack_forget()
+                cv.yview_moveto(0)
+
+        def wheel(e):
+            w = self.winfo_containing(e.x_root, e.y_root)
+            if w is not None and str(w).startswith(str(cv)) and inner.winfo_reqheight() > cv.winfo_height():
+                cv.yview_scroll(int(-e.delta / 120) * 2, "units")
+
+        inner.bind("<Configure>", sync)
+        cv.bind("<Configure>", sync)
+        self.bind_all("<MouseWheel>", wheel, add="+")
+        return inner
+
+    def _hscrollable(self, parent):
+        """Waagerecht scrollbarer Streifen (für die Exportleiste bei schmalem Fenster)."""
+        bg = ttk.Style(self).lookup("Card.TFrame", "background") or BG
+        box = ttk.Frame(parent, style="Card.TFrame")
+        box.pack(side="left", fill="x", expand=True)
+        cv = tk.Canvas(box, highlightthickness=0, bd=0, bg=bg, height=1)
+        sb = ttk.Scrollbar(box, orient="horizontal", command=cv.xview)
+        inner = ttk.Frame(cv, style="Card.TFrame")
+        cv.create_window(0, 0, window=inner, anchor="nw")
+        cv.configure(xscrollcommand=sb.set)
+        cv.pack(side="top", fill="x", expand=True)
+
+        def sync(_e=None):
+            h = inner.winfo_reqheight()
+            if int(float(cv.cget("height"))) != h:
+                cv.configure(height=h)
+            cv.configure(scrollregion=(0, 0, inner.winfo_reqwidth(), h))
+            need = inner.winfo_reqwidth() > cv.winfo_width() + 1
+            if need and not sb.winfo_manager():
+                sb.pack(side="top", fill="x", pady=(4, 0))
+            elif not need and sb.winfo_manager():
+                sb.pack_forget()
+                cv.xview_moveto(0)
+
+        def wheel(e):
+            w = self.winfo_containing(e.x_root, e.y_root)
+            if w is not None and str(w).startswith(str(box)) and sb.winfo_manager():
+                cv.xview_scroll(int(-e.delta / 120) * 3, "units")
+
+        inner.bind("<Configure>", sync)
+        cv.bind("<Configure>", sync)
+        self.bind_all("<Shift-MouseWheel>", wheel, add="+")
+        self.bind_all("<MouseWheel>", wheel, add="+")
+        return inner
 
     def _card(self, parent, **kw):
         """Ein Panel mit leicht abgesetztem Hintergrund."""
@@ -352,14 +438,15 @@ class App(BaseTk):
         self.tree.bind("<minus>", lambda e: self.change_copies(-1))
 
         lb = ttk.Frame(left)
-        lb.pack(fill="x")
         ttk.Button(lb, text="▲", width=3, command=lambda: self.move(-1)).pack(side="left")
         ttk.Button(lb, text="▼", width=3, command=lambda: self.move(1)).pack(side="left", padx=4)
         ttk.Button(lb, text="Duplicate", command=self.duplicate).pack(side="left")
         ttk.Button(lb, text="Remove", command=self.remove_card).pack(side="left", padx=4)
         ttk.Button(lb, text="All", command=self.clear_all).pack(side="right")
         tb = ttk.Button(left, text="Generate Token…", command=self.token_dialog)
-        tb.pack(fill="x", pady=(6, 0))
+        # unten verankert (vor der Liste gepackt), damit sie bei kleinem Fenster sichtbar bleiben
+        tb.pack(side="bottom", fill="x", pady=(6, 0), before=tf)
+        lb.pack(side="bottom", fill="x", before=tf)
         Tooltip(tb, "Create your own token card: name, colors, type, power/toughness and rules text.")
 
         # Rechts: Inspektor
@@ -368,7 +455,7 @@ class App(BaseTk):
         right.configure(width=int(310 * self.f * self.ui_scale))
         self.right_panel = right
         right.pack_propagate(False)
-        self._build_inspector(right)
+        self._build_inspector(self._scrollable(right))
 
         # Mitte: Bühne
         mid = ttk.Frame(body)
@@ -413,7 +500,7 @@ class App(BaseTk):
         self.w_zoom_out = ttk.Button(tb, text="−", width=3, command=lambda: self.zoom_by(1 / 1.15))
         self.w_zoom_out.pack(side="right")
 
-        self.canvas = tk.Canvas(mid, bg="#18181b", highlightthickness=0, takefocus=1)
+        self.canvas = tk.Canvas(mid, bg="#0b1421", highlightthickness=0, takefocus=1)
         self.canvas.pack(fill="both", expand=True)
         self.hint = ttk.Label(mid, text="", style="Muted.TLabel", anchor="center")
         self.hint.pack(fill="x", pady=(6, 0))
@@ -433,11 +520,12 @@ class App(BaseTk):
 
         # ---- Exportleiste
         foot = self._card(root, padding=(14, 10))
-        foot.pack(fill="x")
-        ttk.Label(foot, text="PDF export", style="Section.TLabel").pack(side="left", padx=(0, 16))
+        foot_title = ttk.Label(foot, text="PDF export", style="Section.TLabel")
+        foot_title.pack(side="left", padx=(0, 16), anchor="n")
+        flow = self._hscrollable(foot)
 
         def field(label, widget, tip):
-            fr = ttk.Frame(foot)
+            fr = ttk.Frame(flow)
             fr.pack(side="left", padx=(0, 16))
             lbl = ttk.Label(fr, text=label, style="Muted.TLabel")
             lbl.pack(anchor="w")
@@ -477,7 +565,7 @@ class App(BaseTk):
         field("Spacing (mm)", spin(self.gap, 10),
               "Gap between the cards. 0 mm = cards touch each other (one cut separates two "
               "cards). With spacing you need two cuts per card but have more tolerance.")
-        opt = ttk.Frame(foot)
+        opt = ttk.Frame(flow)
         opt.pack(side="left")
         w = ttk.Checkbutton(opt, text="Crop marks", variable=self.cutmarks, command=self._export_opts_changed)
         w.pack(anchor="w")
@@ -500,7 +588,7 @@ class App(BaseTk):
         self.w_backimg.pack(side="left", padx=(6, 0))
         self._backimg_tip = Tooltip(self.w_backimg, "")
         self._update_back_tip()
-        opt2 = ttk.Frame(foot)
+        opt2 = ttk.Frame(flow)
         opt2.pack(side="left", padx=(16, 0))
         w = ttk.Checkbutton(opt2, text="Cut lines over cards", variable=self.cutlines,
                             command=self._export_opts_changed)
@@ -522,16 +610,19 @@ class App(BaseTk):
         Tooltip(self.w_cutstyle, "Line style of the cut lines: solid, dashed or dotted.")
 
         w = ttk.Button(foot, text="Export PDF", style="Accent.TButton", command=self.export_pdf)
-        w.pack(side="right", ipadx=10, ipady=4)
+        w.pack(side="right", ipadx=10, ipady=4, before=foot_title)
         Tooltip(w, "Creates the print-ready PDF (Ctrl+P). When printing, always choose “Actual size” "
                    "or 100 %.")
         self.layout_lbl = ttk.Label(foot, text="", style="Muted.TLabel", justify="right")
-        self.layout_lbl.pack(side="right", padx=16)
+        self.layout_lbl.pack(side="right", padx=16, before=foot_title)
         Tooltip(self.layout_lbl, "This many cards fit on one page with the current settings.")
 
         # ---- Statusleiste
         sbar = ttk.Frame(root)
-        sbar.pack(fill="x", pady=(6, 0))
+        # Statuszeile und Exportleiste vor dem Hauptbereich packen: sie behalten ihren Platz, der Hauptbereich schrumpft
+        sbar.pack(side="bottom", fill="x", pady=(6, 0), before=body)
+        foot.pack(side="bottom", fill="x", before=body)
+
         self.status = ttk.Label(sbar, text="Ready.", style="Muted.TLabel")
         self.status.pack(side="left")
         self.progress = ttk.Progressbar(sbar, mode="indeterminate", length=int(220 * self.f))
@@ -999,7 +1090,7 @@ class App(BaseTk):
         c = self.canvas
         cw, ch = max(50, c.winfo_width()), max(50, c.winfo_height())
         s = self._settings()
-        stage = Image.new("RGB", (cw, ch), STAGE_BG)
+        stage = self._blueprint(cw, ch)
         self._pv_rects = []
         cols, rows, pw, ph, *_ = core.layout(s["page"], s["bleed"], s["gap"])
         pad = int(24 * self.f)
@@ -1044,7 +1135,7 @@ class App(BaseTk):
         e = self.cur
         if not e:
             self._view = None
-            c.create_text(cw // 2, ch // 2 - 14, text="No card selected yet", fill="#d0d0d0",
+            c.create_text(cw // 2, ch // 2 - 14, text="No card selected yet", fill="#c8d3e0",
                           font=self.F["stage"])
             c.create_text(cw // 2, ch // 2 + 14, fill=MUTED, font=self.F["stagesmall"],
                           text="Paste a Scryfall link or a Moxfield/Archidekt deck at the top.")
@@ -1058,7 +1149,7 @@ class App(BaseTk):
         x0, y0 = (cw - dw) // 2, (ch - dh) // 2
         self._view = (x0, y0, k)
 
-        stage = Image.new("RGB", (cw, ch), STAGE_BG)
+        stage = self._blueprint(cw, ch)
         # Schatten
         sh = Image.new("L", (cw, ch), 0)
         ImageDraw.Draw(sh).rounded_rectangle((x0 + 4, y0 + 8, x0 + dw + 4, y0 + dh + 8), radius=int(dw * 0.045),
@@ -1105,7 +1196,7 @@ class App(BaseTk):
                 cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
                 c.create_text(cx, cy - 9 * self.f, text="Click or drop an image here",
                               fill="#ffffff", font=self.F["section"])
-                c.create_text(cx, cy + 11 * self.f, text="to replace the artwork", fill="#dddddd",
+                c.create_text(cx, cy + 11 * self.f, text="to replace the artwork", fill="#d3dce8",
                               font=self.F["muted"])
         if e.custom_art:
             self.hint.config(text="Drag = move  ·  Mouse wheel = zoom (towards cursor)  ·  Arrow keys = "
@@ -1760,7 +1851,7 @@ class App(BaseTk):
             t = tag(c)
             txt = f"{c.get('set', '').upper()} #{c.get('collector_number', '')} · {c.get('released_at', '')[:4]}"
             sub = (c.get("set_name", "")[:24] + (f"\n{t}" if t else ""))
-            tk.Label(cell, text=txt, bg=BG, fg="#eaeaea", font=self.F["muted"]).pack(fill="x")
+            tk.Label(cell, text=txt, bg=BG, fg="#e3eaf3", font=self.F["muted"]).pack(fill="x")
             tk.Label(cell, text=sub, bg=BG, fg=MUTED, font=self.F["muted"], justify="center",
                      wraplength=tw).pack(fill="x")
             for w in (cell, *cell.winfo_children()):
@@ -1840,7 +1931,7 @@ class App(BaseTk):
         ttk.Entry(pf, textvariable=tg, width=5, font=self.F["body"]).pack(side="left")
         ttk.Label(pf, text="  (leave empty for non-creatures)", style="Muted.TLabel").pack(side="left")
         ttk.Label(fr, text="Rules text", style="Muted.TLabel").pack(anchor="w", pady=(10, 4))
-        txt = tk.Text(fr, wrap="word", height=6, font=self.F["body"], bg="#2b2b2b", fg="#eaeaea",
+        txt = tk.Text(fr, wrap="word", height=6, font=self.F["body"], bg="#14233a", fg="#e3eaf3",
                       insertbackground="#ffffff", relief="flat", padx=8, pady=8)
         txt.pack(fill="both", expand=True)
         txt.insert("1.0", inf.get("oracle_text", "" if old else "Vigilance"))
@@ -1967,7 +2058,7 @@ class App(BaseTk):
         ttk.Label(fr, text="One card per line: Scryfall link, name or export format,\n"
                            "e.g. “4 Lightning Bolt”, “1 Sol Ring (C21) 263” or “2x Counterspell”.",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 10))
-        txt = tk.Text(fr, wrap="none", font=self.F["mono"], bg="#2b2b2b", fg="#eaeaea",
+        txt = tk.Text(fr, wrap="none", font=self.F["mono"], bg="#14233a", fg="#e3eaf3",
                       insertbackground="#ffffff", relief="flat", padx=8, pady=8)
         txt.pack(fill="both", expand=True)
         txt.focus_set()
@@ -2520,23 +2611,23 @@ class App(BaseTk):
         f = self.f * self.ui_scale
         d = self._help_win = tk.Toplevel(self)
         d.title(f"User guide – {core.APP_TITLE}")
-        d.configure(bg="#1c1c1c")
+        d.configure(bg="#0f1a29")
         d.geometry(f"{int(900 * self.f)}x{int(640 * self.f)}")
         d.minsize(int(640 * self.f), int(420 * self.f))
         try:
             d.iconbitmap(resource_path("icon.ico"))
         except Exception:  # noqa: BLE001
             pass
-        nav = tk.Frame(d, bg="#232327", width=int(220 * f))
+        nav = tk.Frame(d, bg="#132238", width=int(220 * f))
         nav.pack(side="left", fill="y")
         nav.pack_propagate(False)
-        tk.Label(nav, text="User guide", bg="#232327", fg="#ffffff", font=uf("Segoe UI Semibold", round(15 * self.ui_scale)),
+        tk.Label(nav, text="User guide", bg="#132238", fg="#ffffff", font=uf("Segoe UI Semibold", round(15 * self.ui_scale)),
                  anchor="w", padx=int(18 * f), pady=int(14 * f)).pack(fill="x")
-        body = tk.Frame(d, bg="#1c1c1c")
+        body = tk.Frame(d, bg="#0f1a29")
         body.pack(side="left", fill="both", expand=True)
         sb = ttk.Scrollbar(body, orient="vertical")
         sb.pack(side="right", fill="y")
-        t = tk.Text(body, wrap="word", bg="#1c1c1c", fg="#dcdcdc", bd=0, highlightthickness=0, cursor="arrow",
+        t = tk.Text(body, wrap="word", bg="#0f1a29", fg="#d6dfea", bd=0, highlightthickness=0, cursor="arrow",
                     padx=int(34 * f), pady=int(22 * f), yscrollcommand=sb.set, spacing1=2, spacing3=2,
                     font=uf("Segoe UI", round(11 * self.ui_scale)))
         t.pack(side="left", fill="both", expand=True)
@@ -2550,23 +2641,23 @@ class App(BaseTk):
         t.tag_configure("p", spacing3=int(6 * f), lmargin1=0, lmargin2=0)
         t.tag_configure("bullet", lmargin1=int(10 * f), lmargin2=int(28 * f), spacing3=int(3 * f))
         t.tag_configure("dot", foreground=ACCENT)
-        t.tag_configure("num", foreground="#1c1c1c", background=ACCENT, font=uf("Segoe UI Semibold", round(10 * s)))
-        t.tag_configure("key", font=uf("Consolas", round(10 * s)), foreground="#ffffff", background="#34343a")
+        t.tag_configure("num", foreground="#0f1a29", background=ACCENT, font=uf("Segoe UI Semibold", round(10 * s)))
+        t.tag_configure("key", font=uf("Consolas", round(10 * s)), foreground="#ffffff", background="#1f3452")
         t.tag_configure("keyrow", lmargin1=int(10 * f), lmargin2=int(10 * f), spacing3=int(5 * f),
                         tabs=(int(210 * f),))
-        t.tag_configure("tip", background="#22303a", foreground="#cfe9f7", lmargin1=int(10 * f),
+        t.tag_configure("tip", background="#18304a", foreground="#d3e3f3", lmargin1=int(10 * f),
                         lmargin2=int(10 * f), rmargin=int(10 * f), spacing1=int(8 * f), spacing3=int(10 * f))
-        t.tag_configure("sep", font=uf("Segoe UI", 4), foreground="#333338")
+        t.tag_configure("sep", font=uf("Segoe UI", 4), foreground="#2a3f5c")
         btns = []
 
         def go(i):
             t.see(f"sec{i}")
             t.yview(f"sec{i}")
             for j, b in enumerate(btns):
-                b.configure(bg="#33333a" if j == i else "#232327", fg="#ffffff" if j == i else "#bdbdbd")
+                b.configure(bg="#1f3452" if j == i else "#132238", fg="#ffffff" if j == i else "#9fb0c4")
 
         for i, (title, icon, blocks) in enumerate(self.HELP):
-            b = tk.Label(nav, text=f"  {icon}   {title}", bg="#232327", fg="#bdbdbd", anchor="w", cursor="hand2",
+            b = tk.Label(nav, text=f"  {icon}   {title}", bg="#132238", fg="#9fb0c4", anchor="w", cursor="hand2",
                          font=uf("Segoe UI", round(11 * s)), padx=int(12 * f), pady=int(6 * f))
             b.pack(fill="x")
             b.bind("<Button-1>", lambda e, i=i: go(i))
@@ -2735,7 +2826,7 @@ class App(BaseTk):
         ttk.Label(fr, text=f"Version {res['version']} is available", style="Section.TLabel").pack(anchor="w")
         ttk.Label(fr, text=f"You are using version {core.APP_VERSION}.", style="Muted.TLabel").pack(anchor="w",
                                                                                                     pady=(4, 8))
-        txt = tk.Text(fr, wrap="word", height=8, font=self.F["body"], bg="#2b2b2b", fg="#eaeaea", relief="flat",
+        txt = tk.Text(fr, wrap="word", height=8, font=self.F["body"], bg="#14233a", fg="#e3eaf3", relief="flat",
                       padx=8, pady=8)
         txt.insert("1.0", res["notes"].strip() or "No release notes.")
         txt.config(state="disabled")
@@ -2790,7 +2881,7 @@ class App(BaseTk):
         f, s = self.f * self.ui_scale, self.ui_scale
         d = self._bug_win = tk.Toplevel(self)
         d.title(f"Report a bug – {core.APP_TITLE}")
-        d.configure(bg="#1c1c1c")
+        d.configure(bg="#0f1a29")
         d.geometry(f"{int(760 * self.f)}x{int(620 * self.f)}")
         d.minsize(int(560 * self.f), int(480 * self.f))
         d.transient(self)
@@ -2798,18 +2889,18 @@ class App(BaseTk):
             d.iconbitmap(resource_path("icon.ico"))
         except Exception:  # noqa: BLE001
             pass
-        side = tk.Frame(d, bg="#232327", width=int(220 * f))
+        side = tk.Frame(d, bg="#132238", width=int(220 * f))
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
-        tk.Label(side, text="Report a bug", bg="#232327", fg="#ffffff", anchor="w",
+        tk.Label(side, text="Report a bug", bg="#132238", fg="#ffffff", anchor="w",
                  font=uf("Segoe UI Semibold", round(15 * s)), padx=int(18 * f), pady=int(14 * f)).pack(fill="x")
-        tk.Label(side, justify="left", anchor="nw", bg="#232327", fg="#bdbdbd", wraplength=int(185 * f),
+        tk.Label(side, justify="left", anchor="nw", bg="#132238", fg="#9fb0c4", wraplength=int(185 * f),
                  font=uf("Segoe UI", round(10 * s)), padx=int(18 * f),
                  text="How it works:\n\n1. Describe the problem.\n\n2. “Report on GitHub” opens a "
                       "pre-filled issue in your browser.\n\n3. The screenshot is in your clipboard: "
                       "paste it into the issue with Ctrl+V.\n\n4. Click “Create”.\n\nYou need a "
                       "(free) GitHub account for this.").pack(fill="both", expand=True)
-        tk.Label(side, text=f"Version {core.APP_VERSION}", bg="#232327", fg="#777777", anchor="w",
+        tk.Label(side, text=f"Version {core.APP_VERSION}", bg="#132238", fg="#777777", anchor="w",
                  font=uf("Segoe UI", round(9 * s)), padx=int(18 * f), pady=int(10 * f)).pack(fill="x")
 
         body = ttk.Frame(d, padding=(int(26 * f), int(20 * f)))
@@ -2821,9 +2912,9 @@ class App(BaseTk):
         ttk.Label(body, text="Description", style="Section.TLabel").pack(anchor="w")
         ttk.Label(body, text="What did you do, what happened, what did you expect?",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
-        txt = tk.Text(body, height=10, wrap="word", bg="#2b2b30", fg="#ececec", insertbackground="#ffffff",
+        txt = tk.Text(body, height=10, wrap="word", bg="#172840", fg="#e3eaf3", insertbackground="#ffffff",
                       relief="flat", font=uf("Segoe UI", round(11 * s)), padx=10, pady=8,
-                      highlightthickness=1, highlightbackground="#3a3a3f", highlightcolor=ACCENT)
+                      highlightthickness=1, highlightbackground="#34506f", highlightcolor=ACCENT)
         txt.pack(fill="both", expand=True)
         shot_var = tk.BooleanVar(value=shot is not None)
         cb = ttk.Checkbutton(body, text="Attach a screenshot of the program window", variable=shot_var)

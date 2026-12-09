@@ -20,6 +20,7 @@ if (-not (Test-Path $py)) {
     --version-file build\version_info.txt `
     --add-data "src\icon.ico;." `
     --add-data "src\fonts;fonts" `
+    --add-data "src\theme_bp;theme_bp" `
     --paths src `
     --collect-data sv_ttk `
     --collect-all tkinterdnd2 `

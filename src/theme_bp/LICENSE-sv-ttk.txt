@@ -1,0 +1,1 @@
+Based on sv-ttk (Sun Valley ttk theme) by rdbende, MIT License. Recolored for Magifier.

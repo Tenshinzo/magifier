@@ -24,9 +24,9 @@ from reportlab.pdfgen import canvas as pdfcanvas
 
 APP_NAME = "Magifier"
 APP_TITLE = "Magifier"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 GITHUB_REPO = "Tenshinzo/magifier"
-USER_AGENT = "Magifier/1.0"
+USER_AGENT = "Magifier/1.1"
 API = "https://api.scryfall.com"
 
 CARD_W_MM = 63.0
