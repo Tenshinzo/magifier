@@ -5,8 +5,8 @@ set -euo pipefail
 cd "$(dirname "$0")"
 NAME="${1:-Magifier}"
 PY=.venv/bin/python
-if [ ! -x "$PY" ]; then
-    python3 -m venv .venv
+[ -x "$PY" ] || python3 -m venv .venv
+if ! "$PY" -c "import PIL, PyInstaller" 2>/dev/null; then
     "$PY" -m pip install --upgrade pip
     "$PY" -m pip install -r requirements.txt
 fi
