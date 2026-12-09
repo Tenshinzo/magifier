@@ -1,7 +1,8 @@
 name: Build
 
-# Builds Magifier.exe from the checked-in source on a clean GitHub runner, runs the self-test and
-# uploads the exe as a workflow artifact. Releases are still published by hand.
+# Builds Magifier for Windows (exe), macOS (app, Apple Silicon + Intel) and Linux from the checked-in
+# source on clean GitHub runners, runs the self-test and uploads each build as a workflow artifact.
+# A pushed tag vX.Y.Z additionally creates a DRAFT release with all files; publishing stays manual.
 # Once SignPath has accepted the project, the signing step below can be enabled.
 
 on:
@@ -15,7 +16,7 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -69,3 +70,95 @@ jobs:
       #   with:
       #     name: Magifier-signed
       #     path: signed/Magifier.exe
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest       # Apple Silicon (M1 and newer)
+            asset: Magifier-macOS-AppleSilicon.zip
+          - runner: macos-15-intel     # older Intel Macs
+            asset: Magifier-macOS-Intel.zip
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build app
+        run: |
+          python3 -m venv .venv
+          ./build.sh
+
+      - name: Self-test
+        run: |
+          d="$RUNNER_TEMP/selftest"
+          dist/Magifier.app/Contents/MacOS/Magifier --selftest "$d" || true
+          cat "$d/selftest.log"
+
+      - name: Pack app
+        # ditto keeps the symlinks and permissions inside the app bundle (plain zip does not)
+        run: ditto -c -k --sequesterRsrc --keepParent dist/Magifier.app "dist/${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  linux:
+    # Built on the oldest supported Ubuntu so the program also runs on older distributions (glibc)
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Tk
+        run: sudo apt-get update && sudo apt-get install -y tk8.6 xvfb
+
+      - name: Build
+        run: |
+          python3 -m venv .venv
+          ./build.sh
+
+      - name: Self-test
+        run: |
+          d="$RUNNER_TEMP/selftest"
+          xvfb-run -a dist/Magifier --selftest "$d" || true
+          cat "$d/selftest.log"
+
+      - name: Pack
+        run: tar -czf dist/Magifier-Linux-x86_64.tar.gz -C dist Magifier
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Magifier-Linux-x86_64.tar.gz
+          path: dist/Magifier-Linux-x86_64.tar.gz
+          if-no-files-found: error
+
+  draft-release:
+    # Only for version tags: collects all builds into a DRAFT release (not visible until published by hand)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, macos, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l assets
+          gh release create "${GITHUB_REF_NAME}" assets/* --repo "${GITHUB_REPOSITORY}" --draft \
+            --title "Magifier ${GITHUB_REF_NAME}" --notes "Draft – please add the release notes before publishing."

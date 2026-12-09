@@ -34,27 +34,30 @@ _SYS = {"sans": ["segoeui.ttf", "arial.ttf"], "sansbold": ["seguisb.ttf", "segoe
 def _installed_mtg_fonts() -> dict:
     """Sucht vom Nutzer installierte Originalschriften (Beleren, MPlantin)."""
     found = {}
-    dirs = [_WIN_FONTS, os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")]
-    for d in dirs:
-        try:
-            names = os.listdir(d)
-        except OSError:
-            continue
-        for n in names:
-            low = n.lower()
-            if not low.endswith((".ttf", ".otf")):
-                continue
-            path = os.path.join(d, n)
-            if "beleren" in low and "bold" in low and "small" not in low:
-                found.setdefault("title", path)
-                found.setdefault("type", path)
-            elif "plantin" in low:
-                if "it" in low.replace("plantin", ""):
-                    found.setdefault("italic", path)
-                elif "bold" in low:
-                    found.setdefault("bold", path)
-                else:
-                    found.setdefault("body", path)
+    if sys.platform == "win32":
+        dirs = [_WIN_FONTS, os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "Windows", "Fonts")]
+    elif sys.platform == "darwin":
+        dirs = [os.path.expanduser("~/Library/Fonts"), "/Library/Fonts"]
+    else:
+        dirs = [os.path.expanduser("~/.local/share/fonts"), os.path.expanduser("~/.fonts"),
+                "/usr/local/share/fonts", "/usr/share/fonts"]
+    for top in dirs:
+        for d, _sub, names in os.walk(top):
+            for n in names:
+                low = n.lower()
+                if not low.endswith((".ttf", ".otf")):
+                    continue
+                path = os.path.join(d, n)
+                if "beleren" in low and "bold" in low and "small" not in low:
+                    found.setdefault("title", path)
+                    found.setdefault("type", path)
+                elif "plantin" in low:
+                    if "it" in low.replace("plantin", ""):
+                        found.setdefault("italic", path)
+                    elif "bold" in low:
+                        found.setdefault("bold", path)
+                    else:
+                        found.setdefault("body", path)
     return found
 
 
@@ -83,13 +86,12 @@ def font(kind: str, size: int) -> ImageFont.FreeTypeFont:
             return f
         except OSError:
             pass
-    for name in _SYS.get(kind, []) + ["georgia.ttf", "arial.ttf"]:
+    for name in _SYS.get(kind, []) + ["georgia.ttf", "arial.ttf", "DejaVuSans.ttf"]:
         p = os.path.join(_WIN_FONTS, name)
-        if os.path.exists(p):
-            try:
-                return ImageFont.truetype(p, size)
-            except OSError:
-                continue
+        try:  # außerhalb von Windows sucht Pillow den Dateinamen in den System-Schriftordnern
+            return ImageFont.truetype(p if os.path.exists(p) else name, size)
+        except OSError:
+            continue
     return ImageFont.load_default(size)
 
 

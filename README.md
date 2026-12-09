@@ -5,8 +5,20 @@ print-ready at real card size (63 × 88 mm) as a PDF.
 
 ## Download
 
-Get `Magifier.exe` from **Releases** (on the right of the GitHub page). Download, start, done:
-one file, no installation needed.
+Get the file for your system from **Releases** (on the right of the GitHub page). No installation needed.
+
+| System | File |
+| --- | --- |
+| Windows 10/11 | `Magifier.exe` – just start it |
+| Mac with Apple chip (M1 or newer) | `Magifier-macOS-AppleSilicon.zip` |
+| Mac with Intel chip | `Magifier-macOS-Intel.zip` |
+| Linux (x86-64) | `Magifier-Linux-x86_64.tar.gz` |
+
+**Mac:** unzip, move `Magifier.app` to *Applications*. Magifier is not signed by Apple, so the first start is
+blocked (“Apple could not verify…”). Open *System Settings → Privacy & Security*, scroll down and click
+**Open Anyway** next to Magifier (on older macOS: right-click the app → *Open* → *Open*). Needed once per version.
+
+**Linux:** unpack and start `./Magifier`. Pasting the bug-report screenshot needs `wl-copy` or `xclip`.
 
 ### “Windows protected your PC”?
 
@@ -70,7 +82,7 @@ If you want to be sure: the whole source is in this repository, and every exe is
 
 ## Building from source
 
-Requirements: Windows and Python 3.12.
+Requirements: Python 3.12 (with Tkinter). Windows:
 
 ```powershell
 git clone https://github.com/Tenshinzo/magifier.git
@@ -80,10 +92,12 @@ py -3.12 -m venv .venv
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
 
-Result: `dist\Magifier.exe`. Headless test: `"dist\Magifier.exe" --selftest <folder>`
+macOS / Linux: `python3 -m venv .venv && ./build.sh` (result: `dist/Magifier.app` or `dist/Magifier`).
+
+Result on Windows: `dist\Magifier.exe`. Headless test: `"dist\Magifier.exe" --selftest <folder>`
 writes `selftest.log` and `selftest.pdf` to the folder. Run without building: `.\.venv\Scripts\python.exe src\app.py`.
-The same build runs on every push in GitHub Actions (`.github/workflows/build.yml`); the exe is attached to each
-run as an artifact.
+The same build runs on every push in GitHub Actions (`.github/workflows/build.yml`) for Windows, macOS and
+Linux; the files are attached to each run as artifacts.
 
 Source: `src\app.py` (UI, Tkinter), `src\core.py` (Scryfall, rendering, PDF), `src\frame.py` (card frame / texts).
 The fonts in `src\fonts` are licensed under the SIL Open Font License (see the license files there).

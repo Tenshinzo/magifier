@@ -5,6 +5,7 @@ import io
 import json
 import os
 import re
+import sys
 import threading
 import time
 import urllib.parse
@@ -32,7 +33,12 @@ CARD_W_MM = 63.0
 CARD_H_MM = 88.0
 ART_BOX_GROW = 2  # Pixel, um die die Box erweitert wird, falls keine Rahmenkante gefunden wird
 
-_LOCAL = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+if sys.platform == "win32":
+    _LOCAL = os.environ.get("LOCALAPPDATA", os.path.expanduser("~"))
+elif sys.platform == "darwin":
+    _LOCAL = os.path.expanduser("~/Library/Application Support")
+else:
+    _LOCAL = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
 APP_DIR = os.path.join(_LOCAL, APP_NAME)
 OLD_APP_DIR = os.path.join(_LOCAL, "MTGProxyBuilder")  # Datenordner vor der Umbenennung
 
@@ -1565,6 +1571,16 @@ def load_project(path: str) -> tuple[list[CardEntry], dict]:
 # --------------------------------------------------------------------------- #
 def downloads_dir() -> str:
     """Downloads-Ordner des Benutzers (auch wenn er verschoben wurde)."""
+    if sys.platform != "win32":
+        d = os.path.join(os.path.expanduser("~"), "Downloads")
+        try:  # Linux: xdg-user-dir kennt übersetzte/verschobene Ordner
+            import subprocess
+            x = subprocess.run(["xdg-user-dir", "DOWNLOAD"], capture_output=True, text=True, timeout=3).stdout.strip()
+            if x and os.path.isdir(x) and x != os.path.expanduser("~"):
+                d = x
+        except (OSError, subprocess.SubprocessError):
+            pass
+        return d if os.path.isdir(d) else os.path.expanduser("~")
     try:
         import ctypes
         import uuid
@@ -1682,6 +1698,16 @@ def _ver(s: str) -> tuple:
     return tuple(int(x) for x in re.findall(r"\d+", s or "")[:3]) or (0,)
 
 
+def update_asset_suffix() -> str:
+    """Endung des Release-Assets für dieses System (Windows: Magifier.exe)."""
+    if sys.platform == "win32":
+        return ".exe"
+    import platform
+    if sys.platform == "darwin":
+        return "-macos-intel.zip" if platform.machine().lower() in ("x86_64", "amd64") else "-macos-applesilicon.zip"
+    return "-linux-x86_64.tar.gz"
+
+
 def check_update(timeout: float = 8) -> dict | None:
     """Neueste Version auf GitHub. None, wenn es (noch) keine öffentliche Version gibt."""
     r = _session.get(f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest", timeout=timeout,
@@ -1690,7 +1716,8 @@ def check_update(timeout: float = 8) -> dict | None:
         return None
     j = r.json()
     tag = j.get("tag_name") or ""
-    asset = next((a for a in j.get("assets") or [] if (a.get("name") or "").lower().endswith(".exe")), None)
+    suf = update_asset_suffix()
+    asset = next((a for a in j.get("assets") or [] if (a.get("name") or "").lower().endswith(suf)), None)
     return {"newer": _ver(tag) > _ver(APP_VERSION), "version": tag.lstrip("vV"), "notes": j.get("body") or "",
             "page": j.get("html_url") or f"https://github.com/{GITHUB_REPO}/releases",
             "url": asset and asset.get("browser_download_url"), "size": (asset or {}).get("size") or 0}
@@ -1701,7 +1728,7 @@ UPDATE_DIR = os.path.join(APP_DIR, "update")
 
 def download_update(url: str, progress=None) -> str:
     os.makedirs(UPDATE_DIR, exist_ok=True)
-    path = os.path.join(UPDATE_DIR, "Magifier (update).exe")
+    path = os.path.join(UPDATE_DIR, "Magifier (update)" + update_asset_suffix())
     try:
         with _session.get(url, stream=True, timeout=60) as r:
             r.raise_for_status()
@@ -1720,19 +1747,29 @@ def download_update(url: str, progress=None) -> str:
     return path
 
 
-def install_update(new_exe: str, current_exe: str):
-    """Ersetzt die laufende .exe nach dem Beenden durch new_exe und startet sie neu (Hilfsskript)."""
+def _clean_env() -> dict:
+    env = dict(os.environ)
+    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # neue Version als eigenständige Instanz starten
+    for k in [k for k in env if k.startswith("_MEI") or k.startswith("_PYI")]:
+        env.pop(k, None)
+    return env
+
+
+def install_update(new_file: str, current_exe: str):
+    """Ersetzt das laufende Programm nach dem Beenden durch die neue Version und startet sie neu."""
     import subprocess
+    if sys.platform != "win32":
+        return _install_update_posix(new_file, current_exe)
     bat = os.path.join(UPDATE_DIR, "update.bat")
     script = (
         "@echo off\r\n"
         "set n=0\r\n"
         ":retry\r\n"
         "timeout /t 1 /nobreak >nul\r\n"
-        f'move /y "{new_exe}" "{current_exe}" >nul 2>&1 && goto ok\r\n'
+        f'move /y "{new_file}" "{current_exe}" >nul 2>&1 && goto ok\r\n'
         "set /a n+=1\r\n"
         "if %n% lss 60 goto retry\r\n"
-        f'start "" "{new_exe}"\r\n'
+        f'start "" "{new_file}"\r\n'
         "goto end\r\n"
         ":ok\r\n"
         f'start "" "{current_exe}"\r\n'
@@ -1740,9 +1777,56 @@ def install_update(new_exe: str, current_exe: str):
         'del "%~f0"\r\n')
     with open(bat, "w", encoding="oem", errors="replace") as f:
         f.write(script)
-    env = dict(os.environ)
-    env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"  # neue .exe als eigenständige Instanz starten
-    for k in [k for k in env if k.startswith("_MEI") or k.startswith("_PYI")]:
-        env.pop(k, None)
-    subprocess.Popen(["cmd", "/c", bat], env=env, close_fds=True,
+    subprocess.Popen(["cmd", "/c", bat], env=_clean_env(), close_fds=True,
                      creationflags=0x08000000 | 0x00000200)  # CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP
+
+
+def _install_update_posix(archive: str, current_exe: str):
+    """macOS: Magifier.app austauschen, Linux: die Programmdatei austauschen (nach Ende dieses Prozesses)."""
+    import shlex
+    import shutil
+    import subprocess
+    new_dir = os.path.join(UPDATE_DIR, "new")
+    shutil.rmtree(new_dir, ignore_errors=True)
+    os.makedirs(new_dir)
+    if sys.platform == "darwin":
+        # ditto erhält Symlinks und Rechte im App-Bundle (zipfile nicht)
+        subprocess.run(["ditto", "-x", "-k", archive, new_dir], check=True)
+        new = next((os.path.join(new_dir, n) for n in os.listdir(new_dir) if n.endswith(".app")), None)
+        marker = ".app/Contents/MacOS/"
+        if marker not in current_exe or not new:
+            raise ScryfallError("The downloaded update does not contain Magifier.app.")
+        target = current_exe[:current_exe.index(marker) + 4]
+        launch = f"open {shlex.quote(target)}"
+    else:
+        import tarfile
+        with tarfile.open(archive) as t:
+            t.extractall(new_dir, filter="data")
+        new = os.path.join(new_dir, "Magifier")
+        if not os.path.isfile(new):
+            raise ScryfallError("The downloaded update does not contain the Magifier program.")
+        os.chmod(new, 0o755)
+        target = current_exe
+        launch = f"nohup {shlex.quote(target)} >/dev/null 2>&1 &"
+    q = shlex.quote
+    script = (f"while kill -0 {os.getpid()} 2>/dev/null; do sleep 1; done\n"
+              f"rm -rf {q(target)}.old\n"
+              f"if mv {q(target)} {q(target)}.old; then\n"
+              f"  if mv {q(new)} {q(target)}; then rm -rf {q(target)}.old; else mv {q(target)}.old {q(target)}; fi\n"
+              f"fi\n"
+              f"rm -f {q(archive)}\n"
+              f"{launch}\n")
+    sh = os.path.join(UPDATE_DIR, "update.sh")
+    with open(sh, "w", encoding="utf-8") as f:
+        f.write(script)
+    subprocess.Popen(["/bin/sh", sh], env=_clean_env(), close_fds=True, start_new_session=True)
+
+
+def open_path(path: str):
+    """Datei mit dem Standardprogramm des Systems öffnen."""
+    if sys.platform == "win32":
+        os.startfile(path)  # noqa: S606
+    else:
+        import subprocess
+        subprocess.Popen(["open" if sys.platform == "darwin" else "xdg-open", path], close_fds=True,
+                         start_new_session=True)

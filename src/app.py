@@ -36,6 +36,28 @@ MUTED = "#9a9a9a"
 THUMB_W = 36
 
 
+# Windows-Schriften und ihre Gegenstücke auf macOS/Linux (fehlende Familien ersetzt Tk sonst stillschweigend)
+_FONT_SUB = {
+    "darwin": {"Segoe UI": ("Helvetica Neue", "normal"), "Segoe UI Semibold": ("Helvetica Neue", "bold"),
+               "Segoe UI Symbol": ("Apple Symbols", "normal"),
+               "Bahnschrift SemiBold": ("Avenir Next Condensed", "bold"), "Consolas": ("Menlo", "normal")},
+    "linux": {"Segoe UI": ("DejaVu Sans", "normal"), "Segoe UI Semibold": ("DejaVu Sans", "bold"),
+              "Segoe UI Symbol": ("DejaVu Sans", "normal"),
+              "Bahnschrift SemiBold": ("DejaVu Sans Condensed", "bold"), "Consolas": ("DejaVu Sans Mono", "normal")},
+}
+# macOS rechnet Punktgrößen mit 72 dpi statt 96: Schriften entsprechend größer wählen
+FONT_K = 96 / 72 if sys.platform == "darwin" else 1.0
+
+
+def uf(family: str, size: int) -> tuple:
+    """Schrift-Tupel für Tk, auf macOS/Linux mit passender Ersatzschrift."""
+    sub = _FONT_SUB.get("darwin" if sys.platform == "darwin" else "linux" if sys.platform != "win32" else "")
+    if not sub or family not in sub:
+        return (family, size)
+    fam, weight = sub[family]
+    return (fam, max(1, round(size * FONT_K)), weight)
+
+
 def resource_path(name: str) -> str:
     base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__)))
     return os.path.join(base, name)
@@ -74,7 +96,7 @@ class Tooltip:
         fr = tk.Frame(tw, bg="#3a3a3f", bd=0)
         fr.pack()
         tk.Label(fr, text=self.text, justify="left", wraplength=int(320 * f), bg="#2b2b30", fg="#ececec",
-                 font=("Segoe UI", 10), padx=int(10 * f), pady=int(7 * f)).pack(padx=1, pady=1)
+                 font=uf("Segoe UI", 10), padx=int(10 * f), pady=int(7 * f)).pack(padx=1, pady=1)
         tw.update_idletasks()
         x = self.w.winfo_rootx() + int(8 * f)
         y = self.w.winfo_rooty() - tw.winfo_reqheight() - int(6 * f)
@@ -95,13 +117,18 @@ class App(BaseTk):
     def __init__(self):
         super().__init__()
         self.title(core.APP_TITLE)
-        self.f = self.winfo_fpixels("1i") / 96.0
+        # macOS meldet immer 72 dpi (Retina skaliert das System selbst): dort Faktor 1
+        self.f = 1.0 if sys.platform == "darwin" else self.winfo_fpixels("1i") / 96.0
         sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
         w, h = int(min(1400 * self.f, sw * 0.95)), int(min(900 * self.f, sh * 0.9))
         self.geometry(f"{w}x{h}+{(sw - w) // 2}+{max(0, (sh - h) // 3)}")
         self.minsize(int(min(1100 * self.f, sw * 0.8)), int(min(680 * self.f, sh * 0.7)))
         try:
-            self.iconbitmap(resource_path("icon.ico"))
+            if sys.platform == "win32":
+                self.iconbitmap(resource_path("icon.ico"))
+            else:  # gilt auch für alle Dialogfenster
+                self._icon_img = tk.PhotoImage(file=resource_path("icon.png"))
+                self.iconphoto(True, self._icon_img)
         except Exception:  # noqa: BLE001
             pass
         if sv_ttk:
@@ -169,14 +196,14 @@ class App(BaseTk):
     def _styles(self):
         from tkinter import font as tkfont
         self.ui_scale = float(core.load_settings().get("ui_scale", 1.0))
-        self.F = {k: tkfont.Font(self, family=fam, size=size) for k, (fam, size) in self.FONT_SPECS.items()}
+        self.F = {k: tkfont.Font(self, font=uf(fam, size)) for k, (fam, size) in self.FONT_SPECS.items()}
         self._apply_scale(self.ui_scale, rerender=False)
 
     def _apply_scale(self, scale: float, rerender=True):
         from tkinter import font as tkfont
         self.ui_scale = scale
         for k, (fam, size) in self.FONT_SPECS.items():
-            self.F[k].configure(size=max(7, round(size * scale)))
+            self.F[k].configure(size=max(7, round(size * scale * FONT_K)))
         for name, px in self.SV_FONTS.items():
             try:
                 tkfont.nametofont(name).configure(size=-max(8, round(px * self.f * scale)))
@@ -185,7 +212,7 @@ class App(BaseTk):
         for name in ("TkDefaultFont", "TkTextFont", "TkMenuFont", "TkHeadingFont", "TkCaptionFont",
                      "TkTooltipFont", "TkSmallCaptionFont", "TkIconFont"):
             try:
-                tkfont.nametofont(name).configure(size=max(7, round(10 * scale)))
+                tkfont.nametofont(name).configure(size=max(7, round(10 * scale * FONT_K)))
             except tk.TclError:
                 pass
         s = ttk.Style(self)
@@ -2332,7 +2359,7 @@ class App(BaseTk):
                                    f"{res} page(s) saved.\n\nImportant: when printing, choose “Actual size” "
                                    f"or 100 % (not “Fit to page”).{extra}\n\nOpen the PDF now?"):
                 try:
-                    os.startfile(path)
+                    core.open_path(path)
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -2503,7 +2530,7 @@ class App(BaseTk):
         nav = tk.Frame(d, bg="#232327", width=int(220 * f))
         nav.pack(side="left", fill="y")
         nav.pack_propagate(False)
-        tk.Label(nav, text="User guide", bg="#232327", fg="#ffffff", font=("Segoe UI Semibold", round(15 * self.ui_scale)),
+        tk.Label(nav, text="User guide", bg="#232327", fg="#ffffff", font=uf("Segoe UI Semibold", round(15 * self.ui_scale)),
                  anchor="w", padx=int(18 * f), pady=int(14 * f)).pack(fill="x")
         body = tk.Frame(d, bg="#1c1c1c")
         body.pack(side="left", fill="both", expand=True)
@@ -2511,25 +2538,25 @@ class App(BaseTk):
         sb.pack(side="right", fill="y")
         t = tk.Text(body, wrap="word", bg="#1c1c1c", fg="#dcdcdc", bd=0, highlightthickness=0, cursor="arrow",
                     padx=int(34 * f), pady=int(22 * f), yscrollcommand=sb.set, spacing1=2, spacing3=2,
-                    font=("Segoe UI", round(11 * self.ui_scale)))
+                    font=uf("Segoe UI", round(11 * self.ui_scale)))
         t.pack(side="left", fill="both", expand=True)
         sb.configure(command=t.yview)
         s = self.ui_scale
-        t.tag_configure("title", font=("Segoe UI Semibold", round(19 * s)), foreground="#ffffff",
+        t.tag_configure("title", font=uf("Segoe UI Semibold", round(19 * s)), foreground="#ffffff",
                         spacing1=int(18 * f), spacing3=int(6 * f))
-        t.tag_configure("icon", font=("Segoe UI Symbol", round(17 * s)), foreground=ACCENT)
-        t.tag_configure("h", font=("Segoe UI Semibold", round(12 * s)), foreground=ACCENT,
+        t.tag_configure("icon", font=uf("Segoe UI Symbol", round(17 * s)), foreground=ACCENT)
+        t.tag_configure("h", font=uf("Segoe UI Semibold", round(12 * s)), foreground=ACCENT,
                         spacing1=int(12 * f), spacing3=int(2 * f))
         t.tag_configure("p", spacing3=int(6 * f), lmargin1=0, lmargin2=0)
         t.tag_configure("bullet", lmargin1=int(10 * f), lmargin2=int(28 * f), spacing3=int(3 * f))
         t.tag_configure("dot", foreground=ACCENT)
-        t.tag_configure("num", foreground="#1c1c1c", background=ACCENT, font=("Segoe UI Semibold", round(10 * s)))
-        t.tag_configure("key", font=("Consolas", round(10 * s)), foreground="#ffffff", background="#34343a")
+        t.tag_configure("num", foreground="#1c1c1c", background=ACCENT, font=uf("Segoe UI Semibold", round(10 * s)))
+        t.tag_configure("key", font=uf("Consolas", round(10 * s)), foreground="#ffffff", background="#34343a")
         t.tag_configure("keyrow", lmargin1=int(10 * f), lmargin2=int(10 * f), spacing3=int(5 * f),
                         tabs=(int(210 * f),))
         t.tag_configure("tip", background="#22303a", foreground="#cfe9f7", lmargin1=int(10 * f),
                         lmargin2=int(10 * f), rmargin=int(10 * f), spacing1=int(8 * f), spacing3=int(10 * f))
-        t.tag_configure("sep", font=("Segoe UI", 4), foreground="#333338")
+        t.tag_configure("sep", font=uf("Segoe UI", 4), foreground="#333338")
         btns = []
 
         def go(i):
@@ -2540,7 +2567,7 @@ class App(BaseTk):
 
         for i, (title, icon, blocks) in enumerate(self.HELP):
             b = tk.Label(nav, text=f"  {icon}   {title}", bg="#232327", fg="#bdbdbd", anchor="w", cursor="hand2",
-                         font=("Segoe UI", round(11 * s)), padx=int(12 * f), pady=int(6 * f))
+                         font=uf("Segoe UI", round(11 * s)), padx=int(12 * f), pady=int(6 * f))
             b.pack(fill="x")
             b.bind("<Button-1>", lambda e, i=i: go(i))
             b.bind("<Enter>", lambda e, b=b: b.configure(fg="#ffffff"))
@@ -2621,7 +2648,7 @@ class App(BaseTk):
                 return
             self.set_status(f"Test page saved: {path}")
             try:
-                os.startfile(path)
+                core.open_path(path)
             except Exception:  # noqa: BLE001
                 messagebox.showinfo("Print calibration", f"Test page saved:\n{path}", parent=d)
 
@@ -2775,15 +2802,15 @@ class App(BaseTk):
         side.pack(side="left", fill="y")
         side.pack_propagate(False)
         tk.Label(side, text="Report a bug", bg="#232327", fg="#ffffff", anchor="w",
-                 font=("Segoe UI Semibold", round(15 * s)), padx=int(18 * f), pady=int(14 * f)).pack(fill="x")
+                 font=uf("Segoe UI Semibold", round(15 * s)), padx=int(18 * f), pady=int(14 * f)).pack(fill="x")
         tk.Label(side, justify="left", anchor="nw", bg="#232327", fg="#bdbdbd", wraplength=int(185 * f),
-                 font=("Segoe UI", round(10 * s)), padx=int(18 * f),
+                 font=uf("Segoe UI", round(10 * s)), padx=int(18 * f),
                  text="How it works:\n\n1. Describe the problem.\n\n2. “Report on GitHub” opens a "
                       "pre-filled issue in your browser.\n\n3. The screenshot is in your clipboard: "
                       "paste it into the issue with Ctrl+V.\n\n4. Click “Create”.\n\nYou need a "
                       "(free) GitHub account for this.").pack(fill="both", expand=True)
         tk.Label(side, text=f"Version {core.APP_VERSION}", bg="#232327", fg="#777777", anchor="w",
-                 font=("Segoe UI", round(9 * s)), padx=int(18 * f), pady=int(10 * f)).pack(fill="x")
+                 font=uf("Segoe UI", round(9 * s)), padx=int(18 * f), pady=int(10 * f)).pack(fill="x")
 
         body = ttk.Frame(d, padding=(int(26 * f), int(20 * f)))
         body.pack(side="left", fill="both", expand=True)
@@ -2795,7 +2822,7 @@ class App(BaseTk):
         ttk.Label(body, text="What did you do, what happened, what did you expect?",
                   style="Muted.TLabel").pack(anchor="w", pady=(0, 4))
         txt = tk.Text(body, height=10, wrap="word", bg="#2b2b30", fg="#ececec", insertbackground="#ffffff",
-                      relief="flat", font=("Segoe UI", round(11 * s)), padx=10, pady=8,
+                      relief="flat", font=uf("Segoe UI", round(11 * s)), padx=10, pady=8,
                       highlightthickness=1, highlightbackground="#3a3a3f", highlightcolor=ACCENT)
         txt.pack(fill="both", expand=True)
         shot_var = tk.BooleanVar(value=shot is not None)
@@ -2807,7 +2834,7 @@ class App(BaseTk):
             Tooltip(cb, "An image of this program window only (not the rest of your screen). It is "
                         "saved and put into the clipboard so you can paste it into the issue with Ctrl+V.")
         info_var = tk.BooleanVar(value=True)
-        w = ttk.Checkbutton(body, text="Attach technical info (version, Windows, number of cards)",
+        w = ttk.Checkbutton(body, text="Attach technical info (version, system, number of cards)",
                             variable=info_var)
         w.pack(anchor="w", pady=(4, 0))
         Tooltip(w, "Helps to reproduce the bug. Contains no personal data.")
@@ -2831,8 +2858,8 @@ class App(BaseTk):
             if info_var.get():
                 import platform
                 parts.append("### Technical info\n"
-                             f"- Version: {core.APP_VERSION}\n- Windows: {platform.release()} "
-                             f"({platform.version()})\n- Cards in the list: {len(self.entries)}\n"
+                             f"- Version: {core.APP_VERSION}\n- System: {platform.system()} {platform.release()} "
+                             f"({platform.version()}, {platform.machine()})\n- Cards in the list: {len(self.entries)}\n"
                              f"- Mode of the selected card: {self.cur.mode if self.cur else '–'}")
             import urllib.parse
             body_txt = "\n\n".join(parts)
@@ -2861,9 +2888,9 @@ class App(BaseTk):
 
 
 def copy_image_to_clipboard(img: Image.Image) -> bool:
-    """Legt ein Bild als Bitmap in die Windows-Zwischenablage (zum Einfügen mit Strg+V)."""
+    """Legt ein Bild in die Zwischenablage (zum Einfügen mit Strg+V bzw. Cmd+V)."""
     if sys.platform != "win32":
-        return False
+        return _copy_image_posix(img)
     try:
         import ctypes
         from ctypes import wintypes
@@ -2891,6 +2918,31 @@ def copy_image_to_clipboard(img: Image.Image) -> bool:
             u32.CloseClipboard()
     except Exception:  # noqa: BLE001
         return False
+
+
+def _copy_image_posix(img: Image.Image) -> bool:
+    """macOS: über osascript, Linux: über wl-copy (Wayland) oder xclip (X11), falls installiert."""
+    import shutil
+    import subprocess
+    try:
+        fd, tmp = tempfile.mkstemp(suffix=".png")
+        os.close(fd)
+        img.convert("RGB").save(tmp, "PNG")
+        if sys.platform == "darwin":
+            script = f'set the clipboard to (read (POSIX file "{tmp}") as «class PNGf»)'
+            return subprocess.run(["osascript", "-e", script], capture_output=True, timeout=10).returncode == 0
+        with open(tmp, "rb") as f:
+            data = f.read()
+        for cmd in (["wl-copy", "--type", "image/png"], ["xclip", "-selection", "clipboard", "-t", "image/png", "-i"]):
+            if shutil.which(cmd[0]):
+                # xclip/wl-copy bleiben im Hintergrund, bis etwas anderes kopiert wird
+                p = subprocess.Popen(cmd, stdin=subprocess.PIPE, start_new_session=True)
+                p.stdin.write(data)
+                p.stdin.close()
+                return True
+    except Exception:  # noqa: BLE001
+        pass
+    return False
 
 
 def selftest(out_dir: str):
