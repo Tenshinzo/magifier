@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import io
 import json
+import math
 import os
 import re
 import sys
@@ -16,7 +17,7 @@ import numpy as np
 
 import frame
 import requests
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 from reportlab.lib.pagesizes import A4, LETTER
 from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
@@ -24,13 +25,14 @@ from reportlab.pdfgen import canvas as pdfcanvas
 
 APP_NAME = "Magifier"
 APP_TITLE = "Magifier"
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 GITHUB_REPO = "Tenshinzo/magifier"
 USER_AGENT = "Magifier/1.1"
 API = "https://api.scryfall.com"
 
 CARD_W_MM = 63.0
 CARD_H_MM = 88.0
+MPC_BLEED_MM = 3.175  # 1/8 Zoll, üblicher Beschnitt bei Druckdiensten wie MakePlayingCards
 ART_BOX_GROW = 2  # Pixel, um die die Box erweitert wird, falls keine Rahmenkante gefunden wird
 
 if sys.platform == "win32":
@@ -226,10 +228,19 @@ class CardEntry:
     off_y: float = 0.0
     copies: int = 1
     flip_h: bool = False
-    rotate: int = 0  # 0, 90, 180, 270 (im Uhrzeigersinn)
+    rotate: float = 0  # Grad im Uhrzeigersinn, wird vor dem Spiegeln angewendet (siehe art_angle)
     board: str = ""
     art_windows: list = field(default_factory=list)  # Split-Karten: einzelne Bildfenster im Bildfeld
     custom_name: str = ""  # eigener Kartenname (Originalname erscheint klein darunter)
+    custom_artist: str = ""  # Künstler des eigenen Bildes (ersetzt den Namen unten auf der Karte)
+    overlay: str | None = None  # transparentes Bild über dem Original- oder eigenen Bild
+    ov_zoom: float = 1.0
+    ov_x: float = 0.0
+    ov_y: float = 0.0
+    ov_flip: bool = False
+    ov_rotate: float = 0
+    ov_alpha: int = 255
+    ov_clip: bool = True  # auf das Bildfeld beschränken
     info: dict = field(default_factory=dict)  # Kartendaten für den Full-Art-Rahmen
     frame_style: str = "dark"  # "dark" | "light"
     plate_alpha: int = 170
@@ -238,12 +249,11 @@ class CardEntry:
     auto_windows: list = field(default_factory=list)
     _base_cache: Image.Image | None = field(default=None, repr=False, compare=False)
     _base_scaled: dict | None = field(default=None, repr=False, compare=False)
-    _art_cache: Image.Image | None = field(default=None, repr=False, compare=False)
-    _art_small: Image.Image | None = field(default=None, repr=False, compare=False)
-    _art_cache_key: tuple | None = field(default=None, repr=False, compare=False)
+    _art_cache: dict | None = field(default=None, repr=False, compare=False)
+    _ov_cache: dict | None = field(default=None, repr=False, compare=False)
 
     def label(self) -> str:
-        star = "  ★" if self.custom_art else ""
+        star = "  ★" if self.custom_art or self.overlay else ""
         setinfo = f" ({self.set_code.upper()} #{self.number})" if self.set_code else ""
         return f"{self.copies}×  {self.name}{setinfo}{star}"
 
@@ -256,8 +266,11 @@ class CardEntry:
         return self._base_cache
 
     def base_scaled(self, scale: float) -> Image.Image:
-        if scale >= 0.999:
+        if 0.999 <= scale <= 1.001:
             return self.base()
+        if scale > 1:  # nur beim Einzelbild-Export, nicht im Speicher behalten
+            b = self.base()
+            return b.resize((round(b.width * scale), round(b.height * scale)), Image.LANCZOS)
         if self._base_scaled is None:
             self._base_scaled = {}
         key = round(scale, 4)
@@ -269,24 +282,75 @@ class CardEntry:
                                               Image.LANCZOS)
         return self._base_scaled[key]
 
+    # Sichtbarer Winkel (im Uhrzeigersinn). Gespeichert wird der Winkel vor dem Spiegeln, deshalb dreht er sich
+    # bei gespiegelten Bildern um: so bleibt das Bild beim Spiegeln ein echtes Spiegelbild.
+    @property
+    def art_angle(self) -> float:
+        return (-self.rotate if self.flip_h else self.rotate) % 360
+
+    @art_angle.setter
+    def art_angle(self, deg: float):
+        self.rotate = (-deg if self.flip_h else deg) % 360
+
+    @property
+    def ov_angle(self) -> float:
+        return (-self.ov_rotate if self.ov_flip else self.ov_rotate) % 360
+
+    @ov_angle.setter
+    def ov_angle(self, deg: float):
+        self.ov_rotate = (-deg if self.ov_flip else deg) % 360
+
+    @staticmethod
+    def _turned(cache: dict | None, src_key: tuple, load, angle: float, small: bool) -> tuple:
+        """(Cache, gedrehtes Bild). Das Original wird nur einmal geladen, beim Drehen nur neu gedreht."""
+        if cache is None or cache["key"] != src_key:
+            full = load()
+            sm = full
+            if max(full.size) > 1400:
+                sm = full.copy()
+                sm.thumbnail((1400, 1400), Image.LANCZOS)
+            cache = {"key": src_key, "src": (full, sm), "rot": {}}
+        hit = cache["rot"].get(small)
+        if hit is None or hit[0] != angle:
+            img = cache["src"][1 if small else 0]
+            if angle:
+                img = img.rotate(-angle, resample=Image.BILINEAR if small else Image.BICUBIC, expand=True)
+            cache["rot"][small] = hit = (angle, img)
+        return cache, hit[1]
+
     def art(self, small: bool = False) -> Image.Image | None:
         if not self.custom_art:
             return None
-        key = (self.custom_art, self.flip_h, self.rotate % 360)
-        if self._art_cache is None or self._art_cache_key != key:
-            img = Image.open(self.custom_art)
-            img.load()
-            img = img.convert("RGB")
-            if self.rotate % 360:
-                img = img.rotate(-(self.rotate % 360), expand=True)
-            if self.flip_h:
+
+        def load():
+            img = Image.open(self.custom_art).convert("RGB")
+            return img.transpose(Image.FLIP_LEFT_RIGHT) if self.flip_h else img
+
+        self._art_cache, img = self._turned(self._art_cache, (self.custom_art, self.flip_h), load,
+                                            self.art_angle, small)
+        return img
+
+    def art_size(self) -> tuple:
+        """Größe des ungedrehten Artworks in voller Auflösung."""
+        self.art(small=True)
+        return self._art_cache["src"][0].size
+
+    def overlay_image(self, small: bool = False) -> Image.Image | None:
+        if not self.overlay:
+            return None
+
+        def load():
+            img = Image.open(self.overlay).convert("RGBA")
+            if self.ov_flip:
                 img = img.transpose(Image.FLIP_LEFT_RIGHT)
-            self._art_cache = img
-            sm = img.copy()
-            sm.thumbnail((1400, 1400), Image.LANCZOS)
-            self._art_small = sm
-            self._art_cache_key = key
-        return self._art_small if small else self._art_cache
+            if self.ov_alpha < 255:
+                a = int(self.ov_alpha)
+                img.putalpha(img.getchannel("A").point(lambda v: v * a // 255))
+            return img
+
+        self._ov_cache, img = self._turned(self._ov_cache, (self.overlay, self.ov_flip, int(self.ov_alpha)), load,
+                                           self.ov_angle, small)
+        return img
 
     def to_json(self) -> dict:
         d = {f.name: getattr(self, f.name) for f in fields(self) if not f.name.startswith("_")}
@@ -580,7 +644,8 @@ def entry_from_print(card: dict, old: CardEntry) -> CardEntry:
     es = entries_from_card(card)
     n = es[min(old.info.get("face_index", 0) or 0, len(es) - 1)]
     for f in ("custom_art", "mode", "zoom", "off_x", "off_y", "copies", "flip_h", "rotate", "board",
-              "custom_name", "frame_style", "plate_alpha", "border"):
+              "custom_name", "frame_style", "plate_alpha", "border", "custom_artist", "overlay", "ov_zoom",
+              "ov_x", "ov_y", "ov_flip", "ov_rotate", "ov_alpha", "ov_clip"):
         setattr(n, f, getattr(old, f))
     n.info["user_print"] = True
     return n
@@ -628,16 +693,34 @@ def make_token(name: str, colors: list, type_line: str, power: str, toughness: s
 # --------------------------------------------------------------------------- #
 # Rendering
 # --------------------------------------------------------------------------- #
+def _trig(deg: float) -> tuple:
+    """(cos, sin), bei Vielfachen von 90° exakt."""
+    r = math.radians(deg)
+    return round(math.cos(r), 12), round(math.sin(r), 12)
+
+
 def clamp_offsets(entry: CardEntry, box_w: int, box_h: int, art_w: int, art_h: int):
-    """Begrenzt die Verschiebung so, dass das Artwork die Box immer füllt."""
+    """Begrenzt Zoom und Verschiebung so, dass das (auch schräg gedrehte) Artwork die Box immer füllt."""
     entry.zoom = min(MAX_ZOOM, max(1.0, entry.zoom))
-    s = max(box_w / art_w, box_h / art_h) * entry.zoom
-    sw, sh = art_w * s, art_h * s
-    max_x = (sw - box_w) / 2 / box_w
-    max_y = (sh - box_h) / 2 / box_h
-    entry.off_x = min(max_x, max(-max_x, entry.off_x))
-    entry.off_y = min(max_y, max(-max_y, entry.off_y))
+    c, sn = _trig(entry.art_angle)
+    need_w = box_w * abs(c) + box_h * abs(sn)  # die Box aus Sicht des gedrehten Bildes
+    need_h = box_w * abs(sn) + box_h * abs(c)
+    if entry.art_angle % 90:  # die weiche Kante des gedrehten Bildes bleibt außerhalb der Box
+        need_w, need_h = need_w + 6, need_h + 6
+    s = max(need_w / art_w, need_h / art_h) * entry.zoom
+    dx, dy = entry.off_x * box_w, entry.off_y * box_h
+    u, v = dx * c + dy * sn, -dx * sn + dy * c  # Verschiebung entlang der Bildachsen
+    mu, mv = max(0.0, (art_w * s - need_w) / 2), max(0.0, (art_h * s - need_h) / 2)
+    u, v = min(mu, max(-mu, u)), min(mv, max(-mv, v))
+    entry.off_x, entry.off_y = (u * c - v * sn) / box_w, (u * sn + v * c) / box_h
     return s
+
+
+def turned_corners(cx: float, cy: float, w: float, h: float, deg: float) -> list:
+    """Eckpunkte eines um seine Mitte gedrehten Rechtecks (für Umrisse in der Vorschau)."""
+    c, sn = _trig(deg)
+    return [(cx + x * c - y * sn, cy + x * sn + y * c)
+            for x, y in ((-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2))]
 
 
 def _border_color(base: Image.Image) -> tuple:
@@ -665,47 +748,110 @@ def art_placement(entry: CardEntry, small: bool = False):
     art = entry.art(small=small)
     if art is None:
         return None
-    full = entry.art()
     bx, by, bw, bh = target_box(entry)
-    s_full = clamp_offsets(entry, bw, bh, full.width, full.height)
-    s = s_full * full.width / art.width  # Maßstab bezogen auf das verwendete Bild
+    fw, fh = entry.art_size()
+    s = clamp_offsets(entry, bw, bh, fw, fh) * fw / (entry._art_cache["src"][1 if small else 0].width)
     left = bx + bw / 2 - art.width * s / 2 + entry.off_x * bw
     top = by + bh / 2 - art.height * s / 2 + entry.off_y * bh
     return art, s, left, top, (bx, by, bw, bh)
+
+
+def overlay_placement(entry: CardEntry, small: bool = False):
+    """(Bild, Maßstab, links, oben, Bezugsfeld) des Overlays in Kartenpixeln. Zoom 1 = passt ganz ins Feld."""
+    img = entry.overlay_image(small)
+    if img is None:
+        return None
+    bx, by, bw, bh = target_box(entry)
+    entry.ov_zoom = min(MAX_ZOOM, max(0.1, entry.ov_zoom))
+    entry.ov_x = min(1.5, max(-1.5, entry.ov_x))
+    entry.ov_y = min(1.5, max(-1.5, entry.ov_y))
+    src = entry._ov_cache["src"][1 if small else 0]  # ungedreht: die Größe bleibt beim Drehen gleich
+    s = min(bw / src.width, bh / src.height) * entry.ov_zoom
+    left = bx + bw / 2 - img.width * s / 2 + entry.ov_x * bw
+    top = by + bh / 2 - img.height * s / 2 + entry.ov_y * bh
+    return img, s, left, top, (bx, by, bw, bh)
+
+
+def has_transparency(path: str) -> bool:
+    """Hat das Bild nennenswert durchsichtige Stellen (also eher ein Overlay als ein Artwork)?"""
+    try:
+        with Image.open(path) as im:
+            if "A" not in im.getbands() and "transparency" not in im.info:
+                return False
+            im = im.convert("RGBA")
+            im.thumbnail((200, 200))
+            return float((np.asarray(im)[..., 3] < 128).mean()) > 0.05
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _window_mask(entry: CardEntry, size: tuple, k: float, ox: int, oy: int) -> Image.Image:
+    """Maske der einzelnen Bildfenster (Split-Karten) für einen Ausschnitt ab (ox, oy)."""
+    mask = Image.new("L", size, 0)
+    md = ImageDraw.Draw(mask)
+    for wx, wy, ww, wh in entry.art_windows:
+        md.rectangle((round(wx * k) - ox, round(wy * k) - oy,
+                      round((wx + ww) * k) - ox - 1, round((wy + wh) * k) - oy - 1), fill=255)
+    return mask
+
+
+def _paste_art(entry: CardEntry, result: Image.Image, k: float, fast: bool):
+    pl = art_placement(entry, small=fast)
+    if pl is None:
+        return
+    art, s, left, top, (bx, by, bw, bh) = pl
+    if bw <= 0 or bh <= 0:
+        return
+    # Zielbox in Ausgabepixeln
+    ox0, oy0 = round(bx * k), round(by * k)
+    ox1, oy1 = round((bx + bw) * k), round((by + bh) * k)
+    if ox1 - ox0 < 1 or oy1 - oy0 < 1:
+        return
+    # Entsprechender Ausschnitt im Quellbild
+    src = ((ox0 / k - left) / s, (oy0 / k - top) / s, (ox1 / k - left) / s, (oy1 / k - top) / s)
+    src = (max(0.0, src[0]), max(0.0, src[1]), min(float(art.width), src[2]), min(float(art.height), src[3]))
+    piece = art.resize((ox1 - ox0, oy1 - oy0), resample=Image.BILINEAR if fast else Image.LANCZOS, box=src)
+    if entry.mode == "box" and entry.art_windows:
+        result.paste(piece, (ox0, oy0), _window_mask(entry, piece.size, k, ox0, oy0))
+    else:
+        result.paste(piece, (ox0, oy0))
+
+
+def _paste_overlay(entry: CardEntry, result: Image.Image, k: float, fast: bool):
+    pl = overlay_placement(entry, small=fast)
+    if pl is None:
+        return
+    img, s, left, top, (bx, by, bw, bh) = pl
+    cx0, cy0, cx1, cy1 = 0, 0, result.width, result.height
+    if entry.ov_clip:
+        cx0, cy0 = max(0, round(bx * k)), max(0, round(by * k))
+        cx1, cy1 = min(cx1, round((bx + bw) * k)), min(cy1, round((by + bh) * k))
+    S = s * k
+    X0, Y0 = left * k, top * k
+    ox0, oy0 = max(cx0, int(np.floor(X0))), max(cy0, int(np.floor(Y0)))
+    ox1 = min(cx1, int(np.ceil(X0 + img.width * S)))
+    oy1 = min(cy1, int(np.ceil(Y0 + img.height * S)))
+    if ox1 - ox0 < 1 or oy1 - oy0 < 1:
+        return
+    src = (max(0.0, (ox0 - X0) / S), max(0.0, (oy0 - Y0) / S),
+           min(float(img.width), (ox1 - X0) / S), min(float(img.height), (oy1 - Y0) / S))
+    if src[2] - src[0] <= 0 or src[3] - src[1] <= 0:
+        return
+    piece = img.resize((ox1 - ox0, oy1 - oy0), resample=Image.BILINEAR if fast else Image.LANCZOS, box=src)
+    mask = piece.getchannel("A")
+    if entry.ov_clip and entry.mode == "box" and entry.art_windows:
+        mask = ImageChops.multiply(mask, _window_mask(entry, piece.size, k, ox0, oy0))
+    result.paste(piece.convert("RGB"), (ox0, oy0), mask)
 
 
 def render_card(entry: CardEntry, fast: bool = False, scale: float = 1.0) -> Image.Image:
     """Fertiges Kartenbild (RGB). scale < 1 rendert direkt verkleinert (für die Vorschau)."""
     base = entry.base_scaled(scale)
     result = base.convert("RGB")
-    pl = art_placement(entry, small=fast)
-    if pl is None:
-        return _finish(entry, result)
-    art, s, left, top, (bx, by, bw, bh) = pl
-    if bw <= 0 or bh <= 0:
-        return _finish(entry, result)
-    # Zielbox in Ausgabepixeln
     k = base.width / entry.base().width
-    ox0, oy0 = round(bx * k), round(by * k)
-    ox1, oy1 = round((bx + bw) * k), round((by + bh) * k)
-    if ox1 - ox0 < 1 or oy1 - oy0 < 1:
-        return _finish(entry, result)
-    # Entsprechender Ausschnitt im Quellbild
-    src = ((ox0 / k - left) / s, (oy0 / k - top) / s, (ox1 / k - left) / s, (oy1 / k - top) / s)
-    src = (max(0.0, src[0]), max(0.0, src[1]), min(float(art.width), src[2]), min(float(art.height), src[3]))
-    resample = Image.BILINEAR if fast else Image.LANCZOS
-    piece = art.resize((ox1 - ox0, oy1 - oy0), resample=resample, box=src)
-    if entry.mode == "box" and entry.art_windows:
-        # nur durch die einzelnen Bildfenster sichtbar (Split-Karten)
-        mask = Image.new("L", piece.size, 0)
-        md = ImageDraw.Draw(mask)
-        for wx, wy, ww, wh in entry.art_windows:
-            md.rectangle((round(wx * k) - ox0, round(wy * k) - oy0,
-                          round((wx + ww) * k) - ox0 - 1, round((wy + wh) * k) - oy0 - 1), fill=255)
-        result.paste(piece, (ox0, oy0), mask)
-    else:
-        result.paste(piece, (ox0, oy0))
-    if entry.mode == "frame":
+    _paste_art(entry, result, k, fast)
+    _paste_overlay(entry, result, k, fast)
+    if entry.mode == "frame" and entry.custom_art:
         result = Image.alpha_composite(result.convert("RGBA"), frame_overlay(entry, result.size)).convert("RGB")
     return _finish(entry, result)
 
@@ -719,10 +865,15 @@ def _finish(entry: CardEntry, img: Image.Image) -> Image.Image:
         ov = rename_overlay(entry, img.size)
         if ov is not None:
             img = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
+    on_art = bool(entry.custom_art and (entry.mode == "full" or (entry.mode == "frame" and not entry.border)))
+    if entry.custom_artist and not (entry.custom_art and entry.mode == "frame"):
+        ov = None if on_art else artist_overlay(entry, img.size)
+        if ov is not None:
+            img = Image.alpha_composite(img.convert("RGBA"), ov).convert("RGB")
+        else:
+            frame.draw_credit_mark(img, entry.custom_artist, on_art=on_art)
     if PROXY_MARK:
-        frame.draw_proxy_mark(img, on_art=bool(entry.custom_art and entry.mode == "full"
-                                              or (entry.mode == "frame" and entry.custom_art
-                                                  and not entry.border)))
+        frame.draw_proxy_mark(img, on_art=on_art)
     return img
 
 
@@ -777,6 +928,27 @@ def rename_overlay(entry: CardEntry, size: tuple) -> Image.Image | None:
         return sc
 
 
+def artist_overlay(entry: CardEntry, size: tuple) -> Image.Image | None:
+    """Künstlername im Original ersetzt; None, wenn die Stelle bei diesem Rahmen nicht gefunden wird."""
+    if entry.info.get("custom_token"):
+        return None
+    key = ("artist", entry.image_path, entry.custom_artist, entry.info.get("frame"), entry.info.get("artist"))
+    with _overlay_lock:
+        if key not in _overlay_cache:
+            if len(_overlay_cache) > 40:
+                _overlay_cache.clear()
+            _overlay_cache[key] = frame.artist_line(entry.base(), entry.info, entry.custom_artist)
+        full = _overlay_cache[key]
+        if full is None or full.size == tuple(size):
+            return full
+        skey = key + tuple(size)
+        sc = _scaled_cache.get(skey)
+        if sc is None:
+            sc = full.resize(size, Image.LANCZOS)
+            _scaled_put(skey, sc)
+        return sc
+
+
 _overlay_cache: dict = {}
 _scaled_cache: dict = {}  # verkleinerte Fassungen; beim Ändern der Fenstergröße nur wenige behalten
 
@@ -793,6 +965,8 @@ def frame_overlay(entry: CardEntry, size: tuple) -> Image.Image:
     info = dict(entry.info or {"name": entry.name})
     if entry.custom_name:
         info["display_name"] = entry.custom_name
+    if entry.custom_artist:
+        info["credit"] = entry.custom_artist
     info_key = json.dumps(info, sort_keys=True, ensure_ascii=False)
     key = (info_key, entry.frame_style, int(entry.plate_alpha), bool(entry.border))
     with _overlay_lock:
@@ -1029,6 +1203,52 @@ def export_pdf(entries: list[CardEntry], path: str, page: str = "A4", bleed_mm: 
             c.showPage()
     c.save()
     return len(plan["pages"]) * (2 if duplex else 1)
+
+
+def image_export_names(entries: list[CardEntry], ext: str, per_copy: bool) -> list[tuple]:
+    """(Karte, Dateiname) für den Einzelbild-Export. Karten mit Anzahl 0 werden ausgelassen."""
+    out, n = [], 0
+    for e in entries:
+        if e.copies < 1:
+            continue
+        name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", e.custom_name or e.name)
+        name = " ".join(name.split())[:80].strip(" .") or "card"
+        for i in range(e.copies if per_copy else 1):
+            n += 1
+            extra = f" ({e.copies}x)" if not per_copy and e.copies > 1 else ""
+            out.append((e, f"{n:03d} {name}{extra}.{ext}"))
+    return out
+
+
+def export_images(entries: list[CardEntry], folder: str, fmt: str = "png", bleed_mm: float = MPC_BLEED_MM,
+                  dpi: int = 600, per_copy: bool = False, progress=None) -> int:
+    """Jede Karte als eigene Bilddatei mit Beschnitt (für Druckdienste)."""
+    ext = "png" if fmt == "png" else "jpg"
+    names = image_export_names(entries, ext, per_copy)
+    if not names:
+        raise ValueError("No cards to export.")
+    os.makedirs(folder, exist_ok=True)
+    last, img = None, None
+    for i, (e, name) in enumerate(names):
+        if e is not last:
+            target_w = round(CARD_W_MM / 25.4 * dpi)
+            target = (target_w, round(CARD_H_MM / 25.4 * dpi))
+            W, H = e.base().size
+            img = render_card(e, scale=target_w / W)
+            if H < W:  # Querformat kommt bei Scryfall nicht vor, sicherheitshalber nicht verzerren
+                target = img.size
+            if img.size != target:
+                img = img.resize(target, Image.LANCZOS)
+            img = add_bleed(img, round(bleed_mm / 25.4 * dpi))
+            last = e
+        path = os.path.join(folder, name)
+        if ext == "png":
+            img.save(path, "PNG", dpi=(dpi, dpi))
+        else:
+            img.save(path, "JPEG", quality=95, subsampling=0, dpi=(dpi, dpi))
+        if progress:
+            progress(i + 1, len(names))
+    return len(names)
 
 
 def _pil_segment(draw, seg, k, col, style, width):
@@ -1443,21 +1663,25 @@ def _file_hash(path: str) -> str:
     return h.hexdigest()[:16]
 
 
+ART_FIELDS = ("custom_art", "overlay")  # Einträge mit eigenen Bilddateien
+
+
 def _store_art(entries: list[CardEntry], art_dir: str):
     """Kopiert eigene Bilder in den Sitzungsordner, damit sie unabhängig vom Original erhalten bleiben."""
     import shutil
     os.makedirs(art_dir, exist_ok=True)
     art_dir_n = os.path.normcase(os.path.abspath(art_dir))
     for e in entries:
-        p = e.custom_art
-        if not p or not os.path.exists(p):
-            continue
-        if os.path.normcase(os.path.dirname(os.path.abspath(p))) == art_dir_n:
-            continue
-        dst = os.path.join(art_dir, _file_hash(p) + os.path.splitext(p)[1].lower())
-        if not os.path.exists(dst):
-            shutil.copy2(p, dst)
-        e.custom_art = dst
+        for attr in ART_FIELDS:
+            p = getattr(e, attr)
+            if not p or not os.path.exists(p):
+                continue
+            if os.path.normcase(os.path.dirname(os.path.abspath(p))) == art_dir_n:
+                continue
+            dst = os.path.join(art_dir, _file_hash(p) + os.path.splitext(p)[1].lower())
+            if not os.path.exists(dst):
+                shutil.copy2(p, dst)
+            setattr(e, attr, dst)
 
 
 def new_session_id() -> str:
@@ -1536,11 +1760,13 @@ def save_project(entries: list[CardEntry], settings: dict, path: str):
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for e in entries:
             d = e.to_json()
-            if e.custom_art and os.path.exists(e.custom_art):
-                arc = "art/" + _file_hash(e.custom_art) + os.path.splitext(e.custom_art)[1].lower()
-                if arc not in z.namelist():
-                    z.write(e.custom_art, arc)
-                d["custom_art"] = arc
+            for attr in ART_FIELDS:
+                p = getattr(e, attr)
+                if p and os.path.exists(p):
+                    arc = "art/" + _file_hash(p) + os.path.splitext(p)[1].lower()
+                    if arc not in z.namelist():
+                        z.write(p, arc)
+                    d[attr] = arc
             d["image_path"] = ""
             cards.append(d)
         z.writestr("project.json", json.dumps({"version": 2, "settings": settings, "cards": cards},
@@ -1558,8 +1784,9 @@ def load_project(path: str) -> tuple[list[CardEntry], dict]:
                 if n.startswith("art/") and ".." not in n:
                     z.extract(n, target)
         for d in data.get("cards", []):
-            if (d.get("custom_art") or "").startswith("art/"):
-                d["custom_art"] = os.path.join(target, *d["custom_art"].split("/"))
+            for attr in ART_FIELDS:
+                if (d.get(attr) or "").startswith("art/"):
+                    d[attr] = os.path.join(target, *d[attr].split("/"))
     else:
         with open(path, encoding="utf-8") as f:
             data = json.load(f)

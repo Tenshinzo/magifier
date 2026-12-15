@@ -232,7 +232,7 @@ class App(BaseTk):
         s.configure("Treeview.Heading", font=self.F["heading"])
         s.configure("Plain.Treeview", rowheight=int(30 * self.f * scale), font=self.F["body"])
         if rerender and hasattr(self, "tree"):
-            for col, wdt in (("#0", 250), ("set", 66), ("qty", 44)):
+            for col, wdt in (("#0", 240), ("set", 66), ("qty", 72)):
                 self.tree.column(col, width=int(wdt * self.f * scale))
             self.right_panel.configure(width=int(310 * self.f * scale))
             for lbl in (self.i_name, self.art_lbl, self.rename_hint):
@@ -343,6 +343,7 @@ class App(BaseTk):
         f.add_command(label="Paste card list…", command=self.bulk_dialog)
         f.add_separator()
         f.add_command(label="Export PDF…", command=self.export_pdf, accelerator="Ctrl+P")
+        f.add_command(label="Export single images…", command=self.export_images_dialog, accelerator="Ctrl+E")
         f.add_separator()
         f.add_command(label="Exit", command=self.destroy)
         m.add_cascade(label="File", menu=f)
@@ -370,6 +371,7 @@ class App(BaseTk):
         self.bind("<Control-n>", lambda e: self.new_project())
         self.bind("<Control-s>", lambda e: self.save_project())
         self.bind("<Control-p>", lambda e: self.export_pdf())
+        self.bind("<Control-e>", lambda e: self.export_images_dialog())
         self.bind("<Control-v>", self._paste)
         for seq in ("<Control-z>", "<Control-Z>"):
             self.bind(seq, lambda e: self.undo() or "break")
@@ -421,9 +423,9 @@ class App(BaseTk):
         self.tree.heading("#0", text="Name", anchor="w")
         self.tree.heading("set", text="Set", anchor="w")
         self.tree.heading("qty", text="Qty", anchor="center")
-        self.tree.column("#0", width=int(250 * self.f * self.ui_scale), stretch=True)
+        self.tree.column("#0", width=int(240 * self.f * self.ui_scale), stretch=True)
         self.tree.column("set", width=int(66 * self.f * self.ui_scale), stretch=False)
-        self.tree.column("qty", width=int(44 * self.f * self.ui_scale), stretch=False, anchor="center")
+        self.tree.column("qty", width=int(72 * self.f * self.ui_scale), stretch=False, anchor="center")
         sb = ttk.Scrollbar(tf, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -434,6 +436,9 @@ class App(BaseTk):
         self.tree.bind("<ButtonPress-1>", self._row_press, add="+")
         self.tree.bind("<B1-Motion>", self._row_drag, add="+")
         self.tree.bind("<ButtonRelease-1>", self._row_drop, add="+")
+        self.tree.bind("<Motion>", self._row_hover, add="+")
+        self.tree.bind("<MouseWheel>", lambda e: self._close_qty(), add="+")
+        self._qty_edit = None
         self.tree.bind("<plus>", lambda e: self.change_copies(1))
         self.tree.bind("<minus>", lambda e: self.change_copies(-1))
 
@@ -486,19 +491,37 @@ class App(BaseTk):
         self.w_fit = ttk.Button(tb, text="⤢  Fit", command=self.reset_art_pos)
         self.w_fit.pack(side="left")
         self.w_flip = ttk.Button(tb, text="⇋  Flip", command=self.flip_art)
-        self.w_flip.pack(side="left", padx=6)
-        self.w_rot = ttk.Button(tb, text="⟳  Rotate", command=self.rotate_art)
-        self.w_rot.pack(side="left")
+        self.w_flip.pack(side="left", padx=(6, 0))
         self.w_undo = ttk.Button(tb, text="↶  Undo", command=self.undo)
         self.w_undo.pack(side="left", padx=(16, 0))
         self.w_redo = ttk.Button(tb, text="↷  Redo", command=self.redo)
         self.w_redo.pack(side="left", padx=6)
-        self.zoom_lbl = ttk.Label(tb, text="", style="Big.TLabel")
+        # zweite Zeile: Zoom und Drehung (wirken auf Artwork oder Overlay, je nach „Move“)
+        self.tbar = tbar
+        tr = self.edit_row = ttk.Frame(mid)
+        tr.pack(fill="x", pady=(0, 6), after=tbar)
+        tr.columnconfigure((0, 1), weight=1, uniform="tools")
+        zf = ttk.Frame(tr)
+        self.zoom_row = zf
+        for w, tip in ((self.w_fit, "Fit: the image fills the area completely again."),
+                       (self.w_flip, "Flip: mirror the image horizontally."), (self.w_undo, "Undo (Ctrl+Z)"),
+                       (self.w_redo, "Redo (Ctrl+Y)")):
+            Tooltip(w, tip)
+        ttk.Label(zf, text="Zoom", style="Muted.TLabel").pack(side="left", padx=(0, 6))
+        self.zoom_lbl = ttk.Label(zf, text="", style="Muted.TLabel", width=6, anchor="e")
         self.zoom_lbl.pack(side="right")
-        self.w_zoom_in = ttk.Button(tb, text="+", width=3, command=lambda: self.zoom_by(1.15))
-        self.w_zoom_in.pack(side="right", padx=(4, 10))
-        self.w_zoom_out = ttk.Button(tb, text="−", width=3, command=lambda: self.zoom_by(1 / 1.15))
-        self.w_zoom_out.pack(side="right")
+        self.w_zoom_out = ttk.Button(zf, text="−", width=2, command=lambda: self.zoom_by(1 / 1.15))
+        self.w_zoom_out.pack(side="left")
+        self.w_zoom_in = ttk.Button(zf, text="+", width=2, command=lambda: self.zoom_by(1.15))
+        self.w_zoom_in.pack(side="right")
+        self.zoom = tk.DoubleVar(value=1.0)
+        self.w_zoom = ttk.Scale(zf, from_=1.0, to=core.MAX_ZOOM, variable=self.zoom, command=self._zoom_slider,
+                                length=int(40 * self.f))
+        self.w_zoom.pack(side="left", fill="x", expand=True, padx=6)
+        self.rot = self._rotation_row(tr)
+        self._tools_narrow = None
+        self._fit_tools(mid.winfo_reqwidth())
+        mid.bind("<Configure>", lambda e: self._fit_tools(e.width) if e.widget is mid else None, add="+")
 
         self.canvas = tk.Canvas(mid, bg="#0b1421", highlightthickness=0, takefocus=1)
         self.canvas.pack(fill="both", expand=True)
@@ -609,8 +632,14 @@ class App(BaseTk):
         self.w_cutstyle.bind("<<ComboboxSelected>>", lambda e: self._cutstyle_changed())
         Tooltip(self.w_cutstyle, "Line style of the cut lines: solid, dashed or dotted.")
 
-        w = ttk.Button(foot, text="Export PDF", style="Accent.TButton", command=self.export_pdf)
-        w.pack(side="right", ipadx=10, ipady=4, before=foot_title)
+        ex = ttk.Frame(foot)
+        ex.pack(side="right", before=foot_title)
+        w = ttk.Button(ex, text="Images…", command=self.export_images_dialog)
+        w.pack(side="bottom", fill="x", pady=(6, 0))
+        Tooltip(w, "Saves every card as its own image file with bleed, for print services such as "
+                   "MakePlayingCards (Ctrl+E).")
+        w = ttk.Button(ex, text="Export PDF", style="Accent.TButton", command=self.export_pdf)
+        w.pack(side="top", fill="x", ipadx=10, ipady=4)
         Tooltip(w, "Creates the print-ready PDF (Ctrl+P). When printing, always choose “Actual size” "
                    "or 100 %.")
         self.layout_lbl = ttk.Label(foot, text="", style="Muted.TLabel", justify="right")
@@ -661,6 +690,14 @@ class App(BaseTk):
         self.w_art_rm.pack(side="left", padx=(4, 0))
         self.art_lbl = ttk.Label(p, text="", style="Muted.TLabel", wraplength=int(270 * self.f * self.ui_scale))
         self.art_lbl.pack(anchor="w", pady=(6, 8))
+        ttk.Label(p, text="Artist of your image (replaces the name at the bottom)", style="Muted.TLabel",
+                  wraplength=int(270 * self.f * self.ui_scale)).pack(anchor="w", pady=(0, 2))
+        self._artist_job = None
+        self._info_tried = set()
+        self.artist_var = tk.StringVar()
+        self.w_artist = ttk.Entry(p, textvariable=self.artist_var, font=self.F["body"])
+        self.w_artist.pack(fill="x", pady=(0, 10))
+        self.artist_var.trace_add("write", lambda *_: self._artist_changed())
 
         self.mode = tk.StringVar(value="box")
         self.w_mode1 = ttk.Radiobutton(p, text="Replace image area only", value="box",
@@ -695,12 +732,38 @@ class App(BaseTk):
         ttk.Checkbutton(self.frame_opts, text="Black border", variable=self.border,
                         command=self._frame_changed).pack(anchor="w", pady=(6, 0))
 
-        zf = ttk.Frame(p)
-        zf.pack(fill="x", pady=(10, 0))
-        ttk.Label(zf, text="Zoom", style="Muted.TLabel").pack(side="left")
-        self.zoom = tk.DoubleVar(value=1.0)
-        self.w_zoom = ttk.Scale(zf, from_=1.0, to=core.MAX_ZOOM, variable=self.zoom, command=self._zoom_slider)
-        self.w_zoom.pack(side="left", fill="x", expand=True, padx=8)
+        ttk.Separator(p).pack(fill="x", pady=12)
+        ttk.Label(p, text="Overlay", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(p, text="Transparent image (PNG) on top of the artwork, for a small extra on the original card",
+                  style="Muted.TLabel", wraplength=int(270 * self.f * self.ui_scale)).pack(anchor="w", pady=(2, 6))
+        row = ttk.Frame(p)
+        row.pack(fill="x")
+        self.w_ov_btn = ttk.Button(row, text="Choose overlay…", command=self.choose_overlay)
+        self.w_ov_btn.pack(side="left", fill="x", expand=True)
+        self.w_ov_rm = ttk.Button(row, text="Remove", command=self.remove_overlay)
+        self.w_ov_rm.pack(side="left", padx=(4, 0))
+        ov_anchor = ttk.Frame(p)
+        ov_anchor.pack(fill="x")
+        self.ov_opts = ttk.Frame(ov_anchor)
+        o1 = ttk.Frame(self.ov_opts)
+        o1.pack(fill="x", pady=(8, 0))
+        ttk.Label(o1, text="Move", style="Muted.TLabel").pack(side="left")
+        self.layer = tk.StringVar(value="art")
+        self.w_layer_art = ttk.Radiobutton(o1, text="Artwork", value="art", variable=self.layer,
+                                           command=self._layer_changed)
+        self.w_layer_art.pack(side="left", padx=(10, 0))
+        w = ttk.Radiobutton(o1, text="Overlay", value="overlay", variable=self.layer, command=self._layer_changed)
+        w.pack(side="left", padx=(8, 0))
+        Tooltip(w, "Which image the mouse, the arrow keys and Fit, Flip, Zoom and Rotation act on.")
+        o2 = ttk.Frame(self.ov_opts)
+        o2.pack(fill="x", pady=(6, 0))
+        ttk.Label(o2, text="Opacity", style="Muted.TLabel").pack(side="left")
+        self.ov_alpha = tk.DoubleVar(value=255)
+        ttk.Scale(o2, from_=20, to=255, variable=self.ov_alpha,
+                  command=lambda v: self._overlay_changed(delay=60)).pack(side="left", fill="x", expand=True, padx=8)
+        self.ov_clip = tk.BooleanVar(value=True)
+        ttk.Checkbutton(self.ov_opts, text="Keep inside the image area", variable=self.ov_clip,
+                        command=self._overlay_changed).pack(anchor="w", pady=(6, 0))
 
         ttk.Separator(p).pack(fill="x", pady=12)
         bh = ttk.Frame(p)
@@ -712,16 +775,120 @@ class App(BaseTk):
         ttk.Label(p, text="Drag the white handles in the preview to adjust it", style="Muted.TLabel",
                   wraplength=int(270 * self.f * self.ui_scale)).pack(anchor="w", pady=(2, 0))
 
-        ttk.Separator(p).pack(fill="x", pady=12)
-        ttk.Label(p, text="Copies", style="Section.TLabel").pack(anchor="w")
-        cp = ttk.Frame(p)
-        cp.pack(anchor="w", pady=(8, 0))
-        self.w_minus = ttk.Button(cp, text="−", width=3, command=lambda: self.change_copies(-1))
-        self.w_minus.pack(side="left")
-        self.copies_lbl = ttk.Label(cp, text="1", style="CardName.TLabel", width=4, anchor="center")
-        self.copies_lbl.pack(side="left")
-        self.w_plus = ttk.Button(cp, text="+", width=3, command=lambda: self.change_copies(1))
-        self.w_plus.pack(side="left")
+
+    def _fit_tools(self, width):
+        """Schmales Fenster: Zoom und Drehung untereinander, Knöpfe nur als Symbol."""
+        narrow = width < 470 * self.f * self.ui_scale
+        if narrow == self._tools_narrow:
+            return
+        self._tools_narrow = narrow
+        for w, icon, name in ((self.w_fit, "⤢", "Fit"), (self.w_flip, "⇋", "Flip"), (self.w_undo, "↶", "Undo"),
+                              (self.w_redo, "↷", "Redo")):
+            w.config(text=icon if narrow else f"{icon}  {name}", width=3 if narrow else 0)
+        if narrow:
+            self.zoom_row.grid(row=0, column=0, columnspan=2, sticky="ew", padx=0)
+            self.rot["row"].grid(row=1, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        else:
+            self.zoom_row.grid(row=0, column=0, columnspan=1, sticky="ew", padx=(0, 18))
+            self.rot["row"].grid(row=0, column=1, columnspan=1, sticky="ew", pady=0)
+
+    def _angle_attr(self, e) -> str:
+        return "ov_angle" if self._on_overlay(e) else "art_angle"
+
+    def _rotation_row(self, parent) -> dict:
+        """Schieberegler und Textfeld (−180 bis 180°, gerade = Mitte) für das Artwork bzw. das gewählte Overlay."""
+        row = ttk.Frame(parent)
+        ttk.Label(row, text="Rotation", style="Muted.TLabel").pack(side="left")
+        r = {"row": row, "num": tk.DoubleVar(value=0), "txt": tk.StringVar(value="0"), "busy": False}
+        ttk.Label(row, text="°", style="Muted.TLabel").pack(side="right")
+        r["entry"] = ttk.Entry(row, textvariable=r["txt"], width=5, font=self.F["body"], justify="right")
+        r["entry"].pack(side="right", padx=(0, 3))
+        r["scale"] = ttk.Scale(row, from_=-180, to=180, variable=r["num"], length=int(40 * self.f),
+                               command=lambda v: self._turn(r, self._snap_angle(float(v))))
+        r["scale"].pack(side="left", fill="x", expand=True, padx=8)
+        r["scale"].bind("<ButtonPress-1>", lambda ev: self._rot_press(r, ev))
+        for key, step in (("Left", -1), ("Down", -1), ("Right", 1), ("Up", 1)):  # einzelne Grade, ohne Einrasten
+            r["scale"].bind(f"<{key}>", lambda ev, step=step: self._rot_step(r, step))
+        Tooltip(r["scale"], "The middle is 0° (straight): left turns left, right turns right. Snaps gently to 0, 45, "
+                            "90, 135 and 180°. Arrow keys turn by exactly 1°.")
+        r["txt"].trace_add("write", lambda *_: self._turn_typed(r))
+        for seq in ("<Return>", "<FocusOut>"):
+            r["entry"].bind(seq, lambda ev: self._show_angle(r))
+        Tooltip(r["entry"], "Angle in degrees, -180 to 180 (decimals allowed). Negative turns left, positive turns right, "
+                            "0 is the original position.")
+        return r
+
+    @staticmethod
+    def _signed(deg: float) -> float:
+        """Winkel als −180 bis 180° (gespeichert wird 0 bis 360°)."""
+        return 180 - (180 - deg) % 360
+
+    @staticmethod
+    def _snap_angle(deg: float) -> float:
+        """Zieht den Regler sanft zu Vielfachen von 45°: innerhalb von 4° rastet er ein. Bis 12° wird der Weg
+        gedehnt statt übersprungen, so bleibt jeder Winkel erreichbar und es gibt keinen Sprung."""
+        hold, reach = 4.0, 12.0
+        target = round(deg / 45) * 45
+        d = deg - target
+        if abs(d) <= hold:
+            return float(target)
+        if abs(d) < reach:
+            d = (abs(d) - hold) * reach / (reach - hold) * (1 if d > 0 else -1)
+        return target + d
+
+    def _rot_press(self, r, ev):
+        """Klick neben den Griff: direkt dorthin springen (sonst geht es nur in 1°-Schritten)."""
+        sc = r["scale"]
+        sc.focus_set()
+        if "disabled" in sc.state() or "slider" in str(sc.identify(ev.x, ev.y)):
+            return None
+        self._turn(r, self._snap_angle(float(sc.get(ev.x, ev.y))))
+        sc.update_idletasks()
+        return None if "slider" in str(sc.identify(ev.x, ev.y)) else "break"
+
+    def _rot_step(self, r, step):
+        e = self.cur
+        if e and "disabled" not in r["scale"].state():
+            self._turn(r, self._signed(round(getattr(e, self._angle_attr(e))) + step))
+        return "break"
+
+    def _show_angle(self, r, text=True):
+        """Regler und Textfeld an die gewählte Karte angleichen, ohne eine Änderung auszulösen."""
+        e = self.cur
+        deg = self._signed(round(getattr(e, self._angle_attr(e)), 1)) if e else 0.0
+        r["busy"] = True
+        if abs(r["num"].get() % 360 - deg % 360) > 0.05:  # −180° darf am linken Anschlag stehen bleiben
+            r["num"].set(deg)
+        if text:
+            r["txt"].set(f"{round(deg, 1):g}")
+        r["busy"] = False
+
+    def _turn(self, r, deg, typed=False):
+        e = self.cur
+        if r["busy"] or not e or not (e.custom_art or e.overlay):
+            return
+        attr = self._angle_attr(e)
+        deg = round(deg, 1) if typed else round(deg)
+        if abs(deg % 360 - getattr(e, attr)) < 0.01:
+            return
+        setattr(e, attr, deg)
+        self._show_angle(r, text=False)
+        if not typed:
+            r["busy"] = True
+            r["txt"].set(f"{deg:g}")
+            r["busy"] = False
+        self._schedule_render(fast=True)
+        self._schedule_final()
+
+    def _turn_typed(self, r):
+        if r["busy"]:
+            return
+        try:
+            deg = float(r["txt"].get().strip().rstrip("°").replace(",", "."))
+        except ValueError:
+            return  # noch nicht fertig getippt
+        if -360 <= deg <= 360:  # auch 270 statt -90 verstehen
+            self._turn(r, deg, typed=True)
 
     def _placeholder(self, entry, var, text):
         def show(_e=None):
@@ -882,12 +1049,13 @@ class App(BaseTk):
 
     def _row_values(self, e: CardEntry):
         board = core.BOARD_LABELS.get(e.board, "")
-        star = "  ★" if e.custom_art else ""
+        star = "  ★" if e.custom_art or e.overlay else ""
         name = f"  {e.custom_name} ({e.name}){star}" if e.custom_name else f"  {e.name}{star}"
         setinfo = f"{e.set_code.upper()} {e.number}" if e.set_code else ""
-        return name, (setinfo, f"{e.copies}×"), board
+        return name, (setinfo, f"−  {e.copies}  +"), board
 
     def _refresh_list(self, select: int | None = None):
+        self._close_qty()
         keep = self.cur_index if select is None else select
         self._ignore_select = True
         self.tree.delete(*self.tree.get_children())
@@ -945,17 +1113,32 @@ class App(BaseTk):
         self._update_undo_buttons()
         has = e is not None
         has_art = bool(e and e.custom_art)
-        for w in (self.w_art_btn, self.w_paste, self.w_resetbox, self.w_minus, self.w_plus, self.w_rename):
+        if not (e and e.overlay):
+            self.layer.set("art")
+        elif not has_art:
+            self.layer.set("overlay")
+        movable = has_art or bool(e and e.overlay)
+        for w in (self.w_art_btn, self.w_paste, self.w_resetbox, self.w_rename,
+                  self.w_artist, self.w_ov_btn):
             w.state(["!disabled"] if has else ["disabled"])
-        for w in (self.w_art_rm, self.w_mode1, self.w_mode2, self.w_mode3, self.w_zoom, self.w_fit, self.w_flip, self.w_rot,
-                  self.w_zoom_in, self.w_zoom_out):
+        for w in (self.w_art_rm, self.w_mode1, self.w_mode2, self.w_mode3, self.w_layer_art):
             w.state(["!disabled"] if has_art else ["disabled"])
+        for w in (self.w_fit, self.w_flip, self.w_zoom_in, self.w_zoom_out, self.w_zoom, self.rot["scale"],
+                  self.rot["entry"]):
+            w.state(["!disabled"] if movable else ["disabled"])
+        self.w_ov_rm.state(["!disabled"] if e and e.overlay else ["disabled"])
         if e:
             self.i_name.config(text=e.custom_name or e.name)
             if self.rename_var.get() != e.custom_name:
                 self._setting_name = True
                 self.rename_var.set(e.custom_name)
                 self._setting_name = False
+            if self.artist_var.get() != e.custom_artist:
+                self._setting_name = True
+                self.artist_var.set(e.custom_artist)
+                self._setting_name = False
+            self.ov_alpha.set(e.ov_alpha)
+            self.ov_clip.set(e.ov_clip)
             board = core.BOARD_LABELS.get(e.board, "")
             self.i_sub.config(text=" · ".join(x for x in (f"{e.set_code.upper()} #{e.number}" if e.set_code else "",
                                                            board) if x))
@@ -966,8 +1149,6 @@ class App(BaseTk):
             self.art_lbl.config(text=os.path.basename(e.custom_art) if e.custom_art
                                 else "No custom image yet. Tip: drop an image directly onto the card.")
             self.mode.set(e.mode)
-            self.zoom.set(e.zoom)
-            self.copies_lbl.config(text=str(e.copies))
             self.frame_style.set(e.frame_style)
             self.plate_alpha.set(e.plate_alpha)
             self.border.set(e.border)
@@ -976,22 +1157,31 @@ class App(BaseTk):
             self.i_name.config(text="No card selected")
             self._setting_name = True
             self.rename_var.set("")
+            self.artist_var.set("")
+            self._update_zoom_label()
             self._setting_name = False
             self.i_sub.config(text="")
             self.i_link.config(text="")
             self.w_prints.config(text="Change printing…")
             self.w_prints.state(["disabled"])
             self.art_lbl.config(text="")
-            self.copies_lbl.config(text="–")
         if e and e.custom_art and e.mode == "frame":
             self.frame_opts.pack(fill="x")
         else:
             self.frame_opts.pack_forget()
+        if e and e.overlay:
+            self.ov_opts.pack(fill="x")
+        else:
+            self.ov_opts.pack_forget()
         self._render_stage()
 
     def _update_zoom_label(self):
         e = self.cur
-        self.zoom_lbl.config(text=f"{e.zoom * 100:.0f} %" if e and e.custom_art else "")
+        z = None if not e else e.ov_zoom if self._on_overlay(e) else e.zoom if e.custom_art else None
+        self.zoom_lbl.config(text=f"{z * 100:.0f} %" if z else "")
+        self.w_zoom.configure(from_=0.1 if self._on_overlay(e) else 1.0)  # ein Overlay darf kleiner werden
+        self.zoom.set(z or 1.0)
+        self._show_angle(self.rot)
 
     # ================================================================== Bühne / Vorschau
     def _schedule_render(self, fast=True, delay=12):
@@ -1004,11 +1194,13 @@ class App(BaseTk):
         on = bool(self.preview.get())
         if on:
             self.edit_bar.pack_forget()
+            self.edit_row.pack_forget()
             self.pv_bar.pack(side="left")
             self.canvas.configure(cursor="")
         else:
             self.pv_bar.pack_forget()
             self.edit_bar.pack(side="left", fill="x", expand=True)
+            self.edit_row.pack(fill="x", pady=(0, 6), after=self.tbar)
         self._render_stage()
 
     def _pv_turn(self, d):
@@ -1171,7 +1363,7 @@ class App(BaseTk):
                                         or self._ghost_until > self._now())
         if show_ghost:
             self._paint_ghost(stage, e, x0, y0, k)
-        if not e.custom_art:
+        if not e.custom_art and not e.overlay:
             bx, by, bw, bh = e.art_box
             cx, cy = x0 + (bx + bw / 2) * k, y0 + (by + bh / 2) * k
             hw, hh = min(160 * self.f, bw * k / 2 - 6), 32 * self.f
@@ -1192,13 +1384,19 @@ class App(BaseTk):
             for hx, hy in self._handle_points(X0, Y0, X1, Y1).values():
                 c.create_rectangle(hx - hs / 2, hy - hs / 2, hx + hs / 2, hy + hs / 2, fill="#ffffff",
                                    outline=ACCENT)
-            if not e.custom_art:
+            if not e.custom_art and not e.overlay:
                 cx, cy = (X0 + X1) / 2, (Y0 + Y1) / 2
                 c.create_text(cx, cy - 9 * self.f, text="Click or drop an image here",
                               fill="#ffffff", font=self.F["section"])
                 c.create_text(cx, cy + 11 * self.f, text="to replace the artwork", fill="#d3dce8",
                               font=self.F["muted"])
-        if e.custom_art:
+        if self._on_overlay(e):
+            img, s, left, top, _ = core.overlay_placement(e, small=True)
+            src = e._ov_cache["src"][1]
+            pts = core.turned_corners(x0 + (left + img.width * s / 2) * k, y0 + (top + img.height * s / 2) * k,
+                                      src.width * s * k, src.height * s * k, e.ov_angle)
+            c.create_polygon([v for pt in pts for v in pt], outline="#e0b060", fill="", width=1, dash=(3, 3))
+        if e.custom_art or e.overlay:
             self.hint.config(text="Drag = move  ·  Mouse wheel = zoom (towards cursor)  ·  Arrow keys = "
                                   "fine-tune  ·  Double-click = fit  ·  White handles = resize image area")
         else:
@@ -1236,12 +1434,15 @@ class App(BaseTk):
         src = ((cx0 - AX0) / S, (cy0 - AY0) / S, (cx1 - AX0) / S, (cy1 - AY0) / S)
         src = (max(0, src[0]), max(0, src[1]), min(art.width, src[2]), min(art.height, src[3]))
         piece = art.resize((cx1 - cx0, cy1 - cy0), Image.BILINEAR, box=src)
-        mask = Image.new("L", piece.size, 80)
+        src_img = e._art_cache["src"][1]
+        pts = core.turned_corners((AX0 + AX1) / 2, (AY0 + AY1) / 2, src_img.width * S, src_img.height * S, e.art_angle)
+        mask = Image.new("L", piece.size, 0)
         d = ImageDraw.Draw(mask)
+        d.polygon([(px - cx0, py - cy0) for px, py in pts], fill=80)
         d.rectangle((x0 + bx * k - cx0, y0 + by * k - cy0, x0 + (bx + bw) * k - cx0 - 1,
                      y0 + (by + bh) * k - cy0 - 1), fill=0)
         stage.paste(piece, (cx0, cy0), mask)
-        ImageDraw.Draw(stage).rectangle((AX0, AY0, AX1, AY1), outline=(255, 255, 255))
+        ImageDraw.Draw(stage).polygon(pts, outline=(255, 255, 255))
 
     def _to_card(self, x, y):
         x0, y0, k = self._view
@@ -1253,6 +1454,7 @@ class App(BaseTk):
         if not e or not self._view or self.preview.get():
             return None
         x0, y0, k = self._view
+        over = self._on_overlay(e)
         if self._box_editable(e):
             bx, by, bw, bh = e.art_box
             X0, Y0, X1, Y1 = x0 + bx * k, y0 + by * k, x0 + (bx + bw) * k, y0 + (by + bh) * k
@@ -1260,13 +1462,26 @@ class App(BaseTk):
             for name, (hx, hy) in self._handle_points(X0, Y0, X1, Y1).items():
                 if abs(x - hx) <= r and abs(y - hy) <= r:
                     return ("handle", name)
+            if over:  # neben dem Overlay: nichts verschieben und keinen Dateidialog öffnen
+                return ("overlay",) if self._over_overlay(e, x, y) else None
             if X0 <= x <= X1 and Y0 <= y <= Y1:
                 return ("art",) if e.custom_art else ("box",)
+        elif over:
+            return ("overlay",) if self._over_overlay(e, x, y) else None
         elif e.custom_art:
             W, H = e.base().size
             if x0 <= x <= x0 + W * k and y0 <= y <= y0 + H * k:
                 return ("art",)
         return None
+
+    def _on_overlay(self, e) -> bool:
+        """Wirken Maus und Werkzeugleiste auf das Overlay?"""
+        return bool(e and e.overlay and (self.layer.get() == "overlay" or not e.custom_art))
+
+    def _over_overlay(self, e, x, y) -> bool:
+        img, s, left, top, _ = core.overlay_placement(e, small=True)
+        cx, cy = self._to_card(x, y)
+        return left <= cx <= left + img.width * s and top <= cy <= top + img.height * s
 
     _CURSORS = {"nw": "size_nw_se", "se": "size_nw_se", "ne": "size_ne_sw", "sw": "size_ne_sw",
                 "n": "sb_v_double_arrow", "s": "sb_v_double_arrow", "e": "sb_h_double_arrow",
@@ -1278,7 +1493,7 @@ class App(BaseTk):
         h = self._hit(ev.x, ev.y)
         cur = ""
         if h:
-            cur = self._CURSORS[h[1]] if h[0] == "handle" else {"art": "fleur", "box": "hand2"}.get(h[0], "")
+            cur = self._CURSORS[h[1]] if h[0] == "handle" else {"art": "fleur", "overlay": "fleur", "box": "hand2"}.get(h[0], "")
         if self.canvas.cget("cursor") != cur:
             self.canvas.configure(cursor=cur)
 
@@ -1302,6 +1517,8 @@ class App(BaseTk):
             return
         if h[0] == "handle":
             self._drag = ("handle", h[1], tuple(e.art_box))
+        elif h[0] == "overlay":
+            self._drag = ("overlay", ev.x, ev.y, e.ov_x, e.ov_y)
         else:
             self._drag = ("art", ev.x, ev.y, e.off_x, e.off_y)
         self._schedule_render(fast=True, delay=0)
@@ -1311,7 +1528,12 @@ class App(BaseTk):
         if not (self._drag and e and self._view):
             return
         k = self._view[2]
-        if self._drag[0] == "art":
+        if self._drag[0] == "overlay":
+            _, sx, sy, ox, oy = self._drag
+            bx, by, bw, bh = core.target_box(e)
+            e.ov_x = ox + (ev.x - sx) / k / bw
+            e.ov_y = oy + (ev.y - sy) / k / bh
+        elif self._drag[0] == "art":
             _, sx, sy, ox, oy = self._drag
             bx, by, bw, bh = core.target_box(e)
             e.off_x = ox + (ev.x - sx) / k / bw
@@ -1346,12 +1568,31 @@ class App(BaseTk):
             self._pv_turn(-1 if ev.delta > 0 else 1)
             return
         e = self.cur
-        if not (e and e.custom_art and self._view):
+        if not (e and (e.custom_art or e.overlay) and self._view):
             return
         self.zoom_by(1.1 if ev.delta > 0 else 1 / 1.1, at=(ev.x, ev.y))
 
+    def _zoom_overlay(self, e, factor, at=None):
+        img, s, left, top, (bx, by, bw, bh) = core.overlay_placement(e, small=True)
+        new_zoom = min(core.MAX_ZOOM, max(0.1, e.ov_zoom * factor))
+        if at and self._view:
+            px, py = self._to_card(*at)
+        else:
+            px, py = left + img.width * s / 2, top + img.height * s / 2
+        r = new_zoom / e.ov_zoom
+        nl, nt = px - (px - left) * r, py - (py - top) * r
+        e.ov_zoom = new_zoom
+        e.ov_x = (nl - bx - bw / 2 + img.width * s * r / 2) / bw
+        e.ov_y = (nt - by - bh / 2 + img.height * s * r / 2) / bh
+        self._update_zoom_label()
+        self._schedule_render(fast=True)
+        self._schedule_final()
+
     def zoom_by(self, factor, at=None):
         e = self.cur
+        if self._on_overlay(e) and not self.preview.get():
+            self._zoom_overlay(e, factor, at)
+            return
         if not (e and e.custom_art) or self.preview.get():
             return
         pl = core.art_placement(e, small=True)
@@ -1391,6 +1632,12 @@ class App(BaseTk):
             self._pv_turn(dx + dy)
             return
         e = self.cur
+        if self._on_overlay(e):
+            e.ov_x += dx * step
+            e.ov_y += dy * step
+            self._schedule_render(fast=True)
+            self._schedule_final()
+            return
         if not (e and e.custom_art):
             return
         e.off_x += dx * step
@@ -1445,7 +1692,7 @@ class App(BaseTk):
                 self._busy_off("Card text could not be loaded.")
                 messagebox.showerror("Error", str(err))
                 return
-            e.info = res
+            e.info = {**e.info, **res}
             self._busy_off("Card text loaded.")
             self._render_stage()
             self._refresh_row(e)
@@ -1472,6 +1719,32 @@ class App(BaseTk):
             self._refresh_row(e)
         self._rename_job = self.after(250, apply)
 
+    def _artist_changed(self):
+        e = self.cur
+        if self._setting_name or not e:
+            return
+        new = self.artist_var.get().strip()
+        if new == e.custom_artist:
+            return
+        e.custom_artist = new
+        self._need_frame_info(e)
+        if self._artist_job:
+            self.after_cancel(self._artist_job)
+
+        def apply():
+            self._artist_job = None
+            self._commit(e)
+            self._render_stage()
+            self._refresh_row(e)
+        self._artist_job = self.after(300, apply)
+
+    def _need_frame_info(self, e):
+        """Karten aus älteren Sitzungen: Rahmentyp nachladen, damit die Künstlerzeile gefunden wird."""
+        if e.custom_artist and e.set_code and not e.info.get("custom_token") and "frame" not in e.info \
+                and id(e) not in self._info_tried:
+            self._info_tried.add(id(e))
+            self._load_info(e)
+
     def _proxy_changed(self):
         core.PROXY_MARK = bool(self.proxy_var.get())
         core.save_settings(proxy_mark=core.PROXY_MARK)
@@ -1494,18 +1767,19 @@ class App(BaseTk):
 
     def _zoom_slider(self, _v=None):
         e = self.cur
-        if e and e.custom_art:
-            target = float(self.zoom.get())
-            if abs(target - e.zoom) > 1e-3:
-                self.zoom_by(target / e.zoom)
+        if not e or not (e.custom_art or e.overlay):
+            return
+        now, target = e.ov_zoom if self._on_overlay(e) else e.zoom, float(self.zoom.get())
+        if abs(target - now) > 1e-3:
+            self.zoom_by(target / now)
 
-    def change_copies(self, d):
-        e = self.cur
+    def change_copies(self, d, e=None):
+        e = e or self.cur
         if not e:
             return
+        self._snaps.setdefault(id(e), self._state(e))
         e.copies = max(0, min(99, e.copies + d))
         self._commit(e)
-        self.copies_lbl.config(text=str(e.copies))
         self._refresh_row(e, thumb=False)
 
     # ================================================================== Artwork-Aktionen
@@ -1520,13 +1794,21 @@ class App(BaseTk):
         e = self.cur
         if not e:
             return
+        if core.has_transparency(path) and messagebox.askyesno(
+                "Transparent image", "This image has transparent areas.\n\nUse it as an overlay on top of the "
+                                     "current artwork?\n\n(No = replace the artwork)"):
+            self.set_overlay(path)
+            return
         try:
             with Image.open(path) as im:
                 im.verify()
         except Exception as ex:  # noqa: BLE001
             messagebox.showerror("Error", f"Cannot open the image:\n{ex}")
             return
+        if e.custom_art:  # der eingetragene Künstler gehört zum bisherigen Bild
+            e.custom_artist = ""
         e.custom_art = path
+        self.layer.set("art")
         e.zoom, e.off_x, e.off_y, e.flip_h, e.rotate = 1.0, 0.0, 0.0, False, 0
         self._commit(e)
         self._ghost_until = self._now() + 1.2
@@ -1535,18 +1817,76 @@ class App(BaseTk):
         self._schedule_final()
         self.set_status(f"Artwork set: {os.path.basename(path)}")
         self._ensure_regular(e)
+        self._need_frame_info(e)
+
+    def choose_overlay(self):
+        if not self.cur:
+            return
+        path = filedialog.askopenfilename(title="Choose overlay (transparent image)", filetypes=IMG_TYPES)
+        if path:
+            self.set_overlay(path)
+
+    def set_overlay(self, path):
+        e = self.cur
+        if not e:
+            return
+        try:
+            with Image.open(path) as im:
+                im.verify()
+        except Exception as ex:  # noqa: BLE001
+            messagebox.showerror("Error", f"Cannot open the image:\n{ex}")
+            return
+        e.overlay = path
+        e.ov_zoom, e.ov_x, e.ov_y, e.ov_flip, e.ov_rotate = 1.0, 0.0, 0.0, False, 0
+        self.layer.set("overlay")
+        self._commit(e)
+        self._refresh_controls()
+        self._refresh_row(e)
+        self.set_status(f"Overlay set: {os.path.basename(path)}" if core.has_transparency(path) else
+                        "Overlay set. Note: this image has no transparent areas, so it covers what is below it.")
+
+    def remove_overlay(self):
+        e = self.cur
+        if e:
+            e.overlay = None
+            self._commit(e)
+            self._refresh_controls()
+            self._refresh_row(e)
+
+    def _layer_changed(self):
+        self._update_zoom_label()
+        self._render_stage()
+
+    def _overlay_changed(self, delay=0):
+        e = self.cur
+        if not (e and e.overlay):
+            return
+        e.ov_alpha, e.ov_clip = int(self.ov_alpha.get()), bool(self.ov_clip.get())
+        self._schedule_render(fast=True, delay=delay)
+        self._schedule_final()
 
     def remove_art(self):
         e = self.cur
         if e:
             e.custom_art = None
+            e.custom_artist = ""
             e.mode = "box"
             self._commit(e)
             self._refresh_controls()
             self._refresh_row(e)
 
+    def _overlay_edited(self, e):
+        self._commit(e)
+        self._update_zoom_label()
+        self._render_stage()
+        self._refresh_row(e)
+
     def reset_art_pos(self):
         e = self.cur
+        if self._on_overlay(e):
+            e.ov_zoom, e.ov_x, e.ov_y = 1.0, 0.0, 0.0
+            self._overlay_edited(e)
+            return
         if e and e.custom_art:
             e.zoom, e.off_x, e.off_y = 1.0, 0.0, 0.0
             self._commit(e)
@@ -1557,20 +1897,16 @@ class App(BaseTk):
 
     def flip_art(self):
         e = self.cur
+        if self._on_overlay(e):
+            e.ov_flip = not e.ov_flip
+            self._show_angle(self.rot)
+            self._overlay_edited(e)
+            return
         if e and e.custom_art:
             e.flip_h = not e.flip_h
             e.off_x = -e.off_x
+            self._show_angle(self.rot)
             self._commit(e)
-            self._render_stage()
-            self._refresh_row(e)
-
-    def rotate_art(self):
-        e = self.cur
-        if e and e.custom_art:
-            e.rotate = (e.rotate + 90) % 360
-            e.zoom, e.off_x, e.off_y = 1.0, 0.0, 0.0
-            self._commit(e)
-            self._update_zoom_label()
             self._render_stage()
             self._refresh_row(e)
 
@@ -1613,7 +1949,8 @@ class App(BaseTk):
     # Einträge auf den Stapeln: ("entry", Karte, Stand) für Bildbearbeitung/Anzahl,
     # ("list", Kartenliste, Auswahl) für Löschen, Hinzufügen, Duplizieren und Verschieben.
     _UNDO_FIELDS = ("custom_art", "mode", "zoom", "off_x", "off_y", "flip_h", "rotate", "frame_style",
-                    "plate_alpha", "border", "custom_name", "copies", "art_box", "art_windows")
+                    "plate_alpha", "border", "custom_name", "copies", "art_box", "art_windows", "custom_artist",
+                    "overlay", "ov_zoom", "ov_x", "ov_y", "ov_flip", "ov_rotate", "ov_alpha", "ov_clip")
 
     def _state(self, e: CardEntry) -> tuple:
         return tuple(getattr(e, f) for f in self._UNDO_FIELDS)
@@ -1693,7 +2030,66 @@ class App(BaseTk):
     def redo(self):
         self._step(self._redo, self._undo)
     # ================================================================== Listen-Aktionen
+    def _qty_hit(self, ev) -> tuple | None:
+        """(Karte, -1 | 0 | +1), wenn die Maus in der Spalte „Qty“ über −, der Zahl oder + steht."""
+        iid = self.tree.identify_row(ev.y)
+        if not iid or self.tree.identify_column(ev.x) != "#2":
+            return None
+        box = self.tree.bbox(iid, "#2")
+        e = next((x for x in self.entries if str(id(x)) == iid), None)
+        if not box or e is None:
+            return None
+        t = (ev.x - box[0]) / max(1, box[2])
+        return e, -1 if t < 0.36 else 1 if t > 0.64 else 0
+
+    def _row_hover(self, ev):
+        st = getattr(self, "_row_dnd", None)
+        if st and st["moved"]:
+            return
+        hit = self._qty_hit(ev)
+        cur = "" if not hit else "xterm" if hit[1] == 0 else "hand2"
+        if str(self.tree.cget("cursor")) != cur:
+            self.tree.configure(cursor=cur)
+
+    def _edit_qty(self, e):
+        """Anzahl direkt in der Zeile eintippen."""
+        self._close_qty()
+        iid = str(id(e))
+        box = self.tree.bbox(iid, "#2") if self.tree.exists(iid) else None
+        if not box:
+            return
+        var = tk.StringVar(value=str(e.copies))
+        ent = tk.Entry(self.tree, textvariable=var, justify="center", font=self.F["body"], bg="#172840", fg="#e3eaf3",
+                       insertbackground="#e3eaf3", relief="flat", highlightthickness=1, highlightbackground="#34506f",
+                       highlightcolor=ACCENT)
+        h = min(box[3], ent.winfo_reqheight())
+        ent.place(x=box[0] + 4, y=box[1] + (box[3] - h) // 2, width=box[2] - 8, height=h)
+        self._qty_edit = (ent, var, e)
+        ent.focus_set()
+        ent.select_range(0, "end")
+        ent.bind("<Return>", lambda ev: (self._close_qty(), self.tree.focus_set()))
+        ent.bind("<Escape>", lambda ev: (self._close_qty(False), self.tree.focus_set()))
+        ent.bind("<FocusOut>", lambda ev: self._close_qty())
+
+    def _close_qty(self, apply=True):
+        if not self._qty_edit:
+            return
+        (ent, var, e), self._qty_edit = self._qty_edit, None
+        text = var.get().strip()
+        ent.destroy()
+        if apply and text.isdecimal() and int(text) != e.copies:
+            self.change_copies(int(text) - e.copies, e)
+
     def _row_press(self, ev):
+        self._close_qty()
+        hit = self._qty_hit(ev)
+        if hit:
+            self._row_dnd = None
+            if hit[1]:
+                self.change_copies(hit[1], hit[0])
+            else:  # erst nach dem Auswählen der Zeile, sonst nimmt die Liste den Fokus zurück
+                self.after(1, lambda: self._edit_qty(hit[0]))
+            return
         iid = self.tree.identify_row(ev.y)
         self._row_dnd = {"iid": iid, "y": ev.y, "moved": False} if iid else None
 
@@ -2345,9 +2741,11 @@ class App(BaseTk):
     def _missing_art(entries):
         missing = []
         for e in entries:
-            if e.custom_art and not os.path.exists(e.custom_art):
-                missing.append(e.custom_art)
-                e.custom_art = None
+            for attr in core.ART_FIELDS:
+                p = getattr(e, attr)
+                if p and not os.path.exists(p):
+                    missing.append(p)
+                    setattr(e, attr, None)
         return missing
 
     def _apply_loaded(self, entries, s, missing, msg):
@@ -2456,6 +2854,85 @@ class App(BaseTk):
 
         self.run_bg(job, done, "Creating PDF…", determinate=True)
 
+    # ---- Einzelbilder (Druckdienste)
+    def export_images_dialog(self):
+        if not self.entries:
+            messagebox.showinfo("Export images", "Add some cards first.")
+            return
+        d, fr = self._dialog("Export single images", 560, 430)
+        ttk.Label(fr, text="One image file per card", style="Section.TLabel").pack(anchor="w")
+        ttk.Label(fr, text="For print services such as MakePlayingCards. The default bleed is 3.175 mm (1/8 inch).",
+                  style="Muted.TLabel", wraplength=int(510 * self.f)).pack(anchor="w", pady=(4, 12))
+        which = tk.StringVar(value="all")
+        ttk.Radiobutton(fr, text=f"All cards in the list ({len(self.entries)})", value="all",
+                        variable=which).pack(anchor="w")
+        w = ttk.Radiobutton(fr, text="Only the selected card", value="cur", variable=which)
+        w.pack(anchor="w", pady=(2, 10))
+        cur = self.cur
+        if not cur:
+            w.state(["disabled"])
+        grid = ttk.Frame(fr)
+        grid.pack(anchor="w")
+        bleed = tk.StringVar(value=f"{core.MPC_BLEED_MM:g}")
+        fmt = tk.StringVar(value="PNG")
+        dpi = tk.StringVar(value="600")
+        for i, (label, widget) in enumerate((
+                ("Bleed (mm)", ttk.Entry(grid, textvariable=bleed, width=9, font=self.F["body"])),
+                ("Format", ttk.Combobox(grid, textvariable=fmt, values=["PNG", "JPEG"], width=8, state="readonly")),
+                ("Resolution (dpi)", ttk.Combobox(grid, textvariable=dpi, values=["300", "600", "800"], width=8,
+                                                  state="readonly")))):
+            ttk.Label(grid, text=label, style="Muted.TLabel").grid(row=0, column=i, sticky="w", padx=(0, 14))
+            widget.grid(row=1, column=i, sticky="w", padx=(0, 14))
+        per_copy = tk.BooleanVar(value=False)
+        ttk.Checkbutton(fr, text="Separate file for every copy", variable=per_copy).pack(anchor="w", pady=(12, 0))
+        ttk.Label(fr, text="Otherwise the number of copies is added to the file name, e.g. “Sol Ring (3x)”.",
+                  style="Muted.TLabel", wraplength=int(510 * self.f)).pack(anchor="w")
+
+        def ok():
+            try:
+                b = float(bleed.get().replace(",", "."))
+            except ValueError:
+                b = -1
+            if not 0 <= b <= 10:
+                messagebox.showerror("Export images", "Please enter a bleed between 0 and 10 mm.", parent=d)
+                return
+            entries = list(self.entries) if which.get() == "all" else [cur]
+            ext = "png" if fmt.get() == "PNG" else "jpg"
+            names = core.image_export_names(entries, ext, per_copy.get())
+            if not names:
+                messagebox.showinfo("Export images", "All cards are set to 0 copies.", parent=d)
+                return
+            folder = filedialog.askdirectory(title="Folder for the images", parent=d)
+            if not folder:
+                return
+            old = sum(os.path.exists(os.path.join(folder, n)) for _, n in names)
+            if old and not messagebox.askyesno("Export images", f"{old} file(s) with the same name already exist in "
+                                                                "this folder. Overwrite them?", parent=d):
+                return
+            copies, res_dpi = per_copy.get(), int(dpi.get())
+            d.destroy()
+
+            def done(res, err):
+                if err:
+                    self._busy_off("Export failed.")
+                    messagebox.showerror("Error", str(err))
+                    return
+                self._busy_off(f"{res} image(s) saved: {folder}")
+                if messagebox.askyesno("Images exported", f"{res} image(s) saved.\n\nOpen the folder now?"):
+                    try:
+                        core.open_path(folder)
+                    except Exception:  # noqa: BLE001
+                        pass
+
+            self.run_bg(lambda: core.export_images(entries, folder, ext, b, res_dpi, copies,
+                                                   progress=lambda n, t: self._progress(n, t, "Image")),
+                        done, "Saving images…", determinate=True)
+
+        row = ttk.Frame(fr)
+        row.pack(side="bottom", fill="x")
+        ttk.Button(row, text="Choose folder and export…", style="Accent.TButton", command=ok).pack(side="right")
+        ttk.Button(row, text="Cancel", command=d.destroy).pack(side="right", padx=(0, 8))
+
     HELP = [
         ("Quick start", "★", [
             ("p", "Four steps to a print-ready proxy sheet:"),
@@ -2493,7 +2970,8 @@ class App(BaseTk):
                       ("Duplicate", "Copy of the card, e.g. for a second artwork"),
                       ("Remove / Del", "Delete the selected card"),
                       ("All", "Clear the list"),
-                      ("+ / −", "Change the number of copies (also on the right under “Copies”)"),
+                      ("− 1 +", "Number of copies, at the end of each row: click − or +, or click the number "
+                                "and type it. The + and − keys work too"),
                       ("Generate Token…", "Create your own token: name, colors, type line, power/toughness "
                                           "and rules text. Edit it later with “Edit token…” on the right")]),
             ("tip", "A generated token uses the full-art frame. Drop your own image onto it like on any card."),
@@ -2504,6 +2982,13 @@ class App(BaseTk):
                    "click the image area or use “Choose image…” on the right,",
                    "paste a copied image with Ctrl+V (e.g. from your browser)."]),
             ("p", "“Remove” restores the original artwork."),
+            ("h", "Artist"),
+            ("p", "The name in the “Artist” field replaces the original illustrator at the bottom of the card. "
+                  "Leave it empty to keep the original line."),
+            ("h", "Overlay"),
+            ("p", "Puts a transparent image (PNG) on top of the artwork, e.g. a hat or an effect on the original "
+                  "picture. “Move” selects whether the mouse moves the artwork or the overlay. Without “Keep inside "
+                  "the image area” the overlay may also cover the card frame."),
             ("h", "Placing the image"),
             ("keys", [("Drag", "Move the image. While moving, the whole image is shown semi-transparently"),
                       ("Mouse wheel", "Zoom, the point under the cursor stays in place"),
@@ -2511,7 +2996,9 @@ class App(BaseTk):
                       ("+ / −", "Zoom with the keyboard"),
                       ("Double-click", "Fit: the image fills the area completely again"),
                       ("⇋ Flip", "Mirror the image horizontally"),
-                      ("⟳ Rotate", "Rotate the image by 90°")]),
+                      ("Rotation", "Slider or text field above the card, -180 to 180° (middle = straight). The slider snaps "
+                                   "gently to multiples of 45°, its arrow keys turn by exactly 1°. The image is "
+                                   "enlarged just enough to fill the image area")]),
             ("h", "Image area"),
             ("p", "The image area is detected automatically for every card. If it is slightly off, drag the "
                   "white handles at its corners and edges. “Reset” on the right restores the detected "
@@ -2568,6 +3055,9 @@ class App(BaseTk):
                       ("Card back…", "Image for the back of all single-faced cards")]),
             ("tip", "The cards are exactly 63 × 88 mm. When printing, always choose “Actual size” or 100 %, "
                     "not “Fit to page”."),
+            ("h", "Single images"),
+            ("p", "“Images…” saves every card as its own PNG or JPEG file with bleed, ready to upload to print "
+                  "services such as MakePlayingCards (Ctrl+E)."),
             ("h", "Double-sided printing"),
             ("p", "With “Double-sided” every page is followed by a back page. Double-faced cards (imported "
                   "with back faces) get their real back side, all other cards your “Card back…” image or "
@@ -2596,7 +3086,7 @@ class App(BaseTk):
         ("Keyboard shortcuts", "⌨", [
             ("keys", [("Ctrl+V", "Paste an image (or link) from the clipboard"),
                       ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
-                      ("Ctrl+P", "Export PDF"),
+                      ("Ctrl+P / Ctrl+E", "Export PDF / single images"),
                       ("Ctrl+N / Ctrl+O / Ctrl+S", "New session / Sessions / Export as file"),
                       ("Arrow keys", "Fine-tune the image (Shift = bigger steps), turn pages in the preview"),
                       ("+ / −", "Zoom the image (on the card), change quantity (in the list)"),
@@ -3075,6 +3565,15 @@ def selftest(out_dir: str):
         log.append(f"ok duplex pages={n}")
         core.calibration_pdf(os.path.join(out_dir, "selftest_calibration.pdf"), "Letter")
         log.append("ok calibration")
+        ov = Image.new("RGBA", (300, 300), (0, 0, 0, 0))
+        ImageDraw.Draw(ov).ellipse((60, 60, 240, 240), fill=(255, 0, 0, 255))
+        ov_path = os.path.join(out_dir, "selftest_overlay.png")
+        ov.save(ov_path)
+        o = CardEntry.from_json(es[0].to_json())
+        o.overlay, o.custom_artist, o.copies = ov_path, "Selftest Artist", 2
+        n = core.export_images([o, f], os.path.join(out_dir, "images"), dpi=300, per_copy=True)
+        with Image.open(os.path.join(out_dir, "images", "001 Doomskar.png")) as im:
+            log.append(f"ok images n={n} size={im.size} artist={core.artist_overlay(o, o.base().size) is not None}")
         _, dl = core.fetch_deck("https://edhrec.com/average-decks/atraxa-praetors-voice")
         log.append(f"ok edhrec lines={len(dl)}")
         log.append(f"theme={'ok' if sv_ttk else 'missing'} dnd={'ok' if TkinterDnD else 'missing'}")

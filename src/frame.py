@@ -651,11 +651,14 @@ def build_overlay(info: dict, style: str = "dark", alpha: int = 170, border: boo
     # Info-Zeile (Sammlernummer, Set, Sprache, Illustrator)
     left = " · ".join(x for x in (info.get("collector_number", ""), setc, (info.get("lang") or "en").upper()) if x)
     # Originalillustrator nicht nennen (das Bild ist ersetzt), Markenhinweis behalten
+    if info.get("credit"):
+        left += f"   Illus. {info['credit']}"
     left += "   ™ & © Wizards of the Coast"
+    lf = fit_text(left, "sans", 15 if border else 16, W - 2 * B - 18 - 190, 9)
     if border:
-        draw.text((B + 18, H - B / 2), left, font=font("sans", 15), fill=(205, 205, 205, 255), anchor="lm")
+        draw.text((B + 18, H - B / 2), left, font=lf, fill=(205, 205, 205, 255), anchor="lm")
     else:
-        draw.text((M + 6, H - 26), left, font=font("sans", 16), fill=(240, 240, 240, 255), anchor="lm",
+        draw.text((M + 6, H - 26), left, font=lf, fill=(240, 240, 240, 255), anchor="lm",
                   stroke_width=2, stroke_fill=(0, 0, 0, 255))
     return out
 
@@ -677,6 +680,186 @@ def draw_proxy_mark(img: Image.Image, on_art: bool = False):
     bg = img.getpixel((x - round(20 * k), y))[:3]
     col = (75, 75, 75) if _lum(bg) > 140 else (185, 185, 185)
     draw.text((x, y), PROXY_TEXT, font=f, fill=col, anchor="rm")
+
+
+def draw_credit_mark(img: Image.Image, artist: str, on_art: bool = False):
+    """Künstlername unten links im Rand: Gegenstück zum Proxy-Hinweis, wenn die Karte keine Künstlerzeile hat."""
+    w, h = img.size
+    k = w / W
+    draw = ImageDraw.Draw(img)
+    f = fit_text(f"Illus. {artist}", "sansbold", max(6, round(13 * k)), 380 * k, 5)
+    x, y = round(50 * k), h - round((24 if on_art else 13) * k)
+    if on_art:
+        draw.text((x, y), f"Illus. {artist}", font=f, fill=(235, 235, 235), anchor="lm",
+                  stroke_width=max(1, round(2 * k)), stroke_fill=(0, 0, 0))
+        return
+    col = (75, 75, 75) if _lum(img.getpixel((x, y))[:3]) > 140 else (185, 185, 185)
+    draw.text((x, y), f"Illus. {artist}", font=f, fill=col, anchor="lm")
+
+
+def _heal(a: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """Füllt maskierte Pixel aus der Umgebung auf und gibt ihnen die Körnung der restlichen Fläche."""
+    out = a.copy()
+    known = ~mask
+    out[mask] = 0
+    k = known.astype(np.float32)
+    while not known.all():
+        p = np.pad(out * k[..., None], ((1, 1), (1, 1), (0, 0)))
+        q = np.pad(k, 1)
+        tot = sum(p[1 + dy:p.shape[0] - 1 + dy, 1 + dx:p.shape[1] - 1 + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+        cnt = sum(q[1 + dy:q.shape[0] - 1 + dy, 1 + dx:q.shape[1] - 1 + dx] for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+        new = (~known) & (cnt > 0)
+        if not new.any():
+            break
+        out[new] = tot[new] / cnt[new][:, None]
+        known |= new
+        k = known.astype(np.float32)
+    lum = a.mean(-1)
+    d = np.abs(np.diff(lum, axis=1))[~mask[:, 1:] & ~mask[:, :-1]]
+    grain = min(8.0, float(np.median(d)) if d.size else 0.0)
+    out[mask] += np.random.default_rng(3).normal(0, grain, int(mask.sum()))[:, None]
+    return np.clip(out, 0, 255)
+
+
+def _grow(m: np.ndarray, n: int) -> np.ndarray:
+    im = Image.fromarray(m.astype(np.uint8) * 255).filter(ImageFilter.MaxFilter(2 * n + 1))
+    return np.asarray(im) > 0
+
+
+def _latin(text: str) -> bool:
+    return all(ord(c) < 0x250 for c in text)
+
+
+_NO_COPYRIGHT_LINE = {"lea", "leb", "2ed", "ced", "cei", "3ed", "sum", "arn", "atq", "leg", "drk"}
+_LEFT_1997 = {"mir", "vis", "wth", "5ed", "tmp", "sth", "por", "p02"}  # danach steht die Zeile mittig
+
+
+def artist_line(base: Image.Image, info: dict, artist: str) -> Image.Image | None:
+    """Ersetzt den Künstlernamen in der Originalzeile der Karte. None, wenn sie nicht sicher gefunden wird."""
+    W0, H0 = base.size
+    artist = " ".join(artist.split())
+    if H0 < W0 or not artist or abs(W0 - W) > 3 or abs(H0 - H) > 3:
+        return None
+    A = np.asarray(base.convert("RGB"), dtype=np.float32)
+    kind = info.get("frame") or "2015"
+    old = info.get("artist") or "Unknown Artist"
+    serif = "title" if _latin(artist) else "sansbold"
+    if kind == "2015":
+        y0, y1 = 987, 1014
+        lum = A[y0:y1, :440].mean(-1)
+        bg = float(np.median(lum))
+        cols = (np.abs(lum - bg) > 55).any(axis=0)
+        cols[:40] = False
+        runs, start = [], None
+        for x, on in enumerate(list(cols) + [False]):
+            if on and start is None:
+                start = x
+            elif not on and start is not None:
+                runs.append((start, x))
+                start = None
+        # Pinselsymbol: breitestes Zeichen in der Zeile, danach beginnt der Name
+        bi = next((i for i, (a, b) in enumerate(runs) if 17 <= b - a <= 30 and 110 <= a <= 220), None)
+        if bi is None or bi + 1 >= len(runs):
+            return None
+        x0 = runs[bi][1] + 1
+        x1 = runs[bi + 1][1]
+        for a, b in runs[bi + 2:]:
+            if a - x1 > 24:
+                break
+            x1 = b
+        x1 = min(440, x1 + 4)
+        reg = np.abs(A[y0:y1, x0:x1].mean(-1) - bg)
+        rows = np.where((reg > 80).sum(axis=1) >= 2)[0]
+        blocks = np.split(rows, np.where(np.diff(rows) > 1)[0] + 1)
+        rows = max(blocks, key=len)  # ohne Unterlängen der Zeile darüber
+        if len(rows) < 6:
+            return None
+        baseline = y0 + int(np.percentile(rows, 92)) + 1
+        cap_top = max(y0 + int(rows[0]), baseline - 14)
+        y0 = cap_top - 2
+        mode, tx, max_w = "caps", x0 + 2, 436 - x0
+    elif kind == "2003":
+        y0, y1, x0 = 952, 980, 115
+        mode, tx, max_w = "left", 116, 390
+        x1 = min(530, x0 + int(font("title", 25).getlength(old) * 1.15) + 16)
+    elif kind in ("1993", "1997"):
+        sc = info.get("set", "")
+        first = sc in _NO_COPYRIGHT_LINE  # ganz alte Sets: nur eine Zeile, Höhe schwankt je Set
+        text_w = font("type", 27).getlength(("Illus. © 1994 " if first else "Illus. ") + old) * 1.1 + 16
+        if kind == "1997" and sc not in _LEFT_1997:
+            mode, tx, max_w = "center", 372, 400
+            x0, x1 = max(60, int(372 - text_w / 2)), min(610, int(372 + text_w / 2))
+        else:
+            mode, max_w = "left", 440
+            tx = 77 if kind == "1997" or first or sc == "fem" else 64
+            x0, x1 = tx - 8, min(570, int(tx + text_w))
+        g = np.abs(np.diff(A[:, x0:x1].mean(-1), axis=1)).mean(axis=1)
+        cy = max(range(946, 976 if first else 960), key=lambda c: g[c - 10:c + 10].sum())
+        y0, y1 = (cy - 21, cy + 21) if first else (cy - 15, cy + 14)
+    else:
+        return None
+
+    reg = A[y0:y1, x0:x1]
+    lum = reg.mean(-1)
+    soft = np.asarray(Image.fromarray(lum.astype(np.uint8)).filter(ImageFilter.MedianFilter(21)), dtype=np.float32)
+    diff = lum - soft if kind != "2015" else lum - bg
+    thr = 22 if kind != "2015" else 14
+    mask = _grow(np.abs(diff) > thr, 2 if kind != "2015" else 1)
+    strip = None
+    if kind in ("1993", "1997"):  # freie Rahmentextur daneben (gespiegelt) statt Pixel zu flicken
+        l, r = (x1 + 6, 578), (62, x0 - 6)
+        a, b = max((l, r) if mode == "center" else (l,), key=lambda t: t[1] - t[0])
+        if b - a >= 24:
+            strip = _tile(base.crop((a, y0, b, y1)).transpose(Image.FLIP_LEFT_RIGHT), x1 - x0, y1 - y0)
+    if strip is None and mask.all():
+        return None
+    far = np.abs(diff) >= np.percentile(np.abs(diff), 97)
+    ink = np.median(reg[far], axis=0)
+    out = Image.new("RGBA", base.size, (0, 0, 0, 0))
+    if strip is not None:
+        soft_edge = Image.new("L", strip.size, 0)
+        ImageDraw.Draw(soft_edge).rectangle((4, 2, strip.width - 5, strip.height - 3), fill=255)
+        strip.putalpha(soft_edge.filter(ImageFilter.GaussianBlur(1.5)))
+        out.paste(strip, (x0, y0))
+    else:
+        healed = _heal(reg, mask)
+        out.paste(Image.fromarray(healed.astype(np.uint8)), (x0, y0),
+                  Image.fromarray(mask.astype(np.uint8) * 255))
+    S = 4  # feiner zeichnen, dann verkleinern
+    ly = Image.new("RGBA", (W0 * S, 60 * S), (0, 0, 0, 0))
+    d = ImageDraw.Draw(ly)
+    oy = y0 - 10
+    col = tuple(int(v) for v in ink) + (255,)
+    if mode == "caps":  # Kapitälchen wie auf modernen Karten
+        cap = baseline - cap_top
+        big = cap / 0.66
+        parts = []
+        for ch in artist:
+            small = ch.islower()
+            parts.append((ch.upper() if len(ch.upper()) == 1 else ch, small))
+
+        def width(sz):
+            return sum(font(serif, sz * S * (0.8 if sm else 1)).getlength(c) for c, sm in parts) / S
+        while width(big) > max_w and big > 9:
+            big -= 0.5
+        x = tx * S
+        for c, sm in parts:
+            f = font(serif, big * S * (0.8 if sm else 1))
+            d.text((x, (baseline - oy) * S), c, font=f, fill=col, anchor="ls")
+            x += f.getlength(c)
+    else:
+        text = artist if kind == "2003" else f"Illus. {artist}"
+        f = fit_text(text, serif if kind == "2003" else ("type" if _latin(artist) else "sansbold"),
+                     (25 if kind == "2003" else 27) * S, max_w * S, 12 * S)
+        pos = (tx * S, ((y0 + y1) / 2 - oy) * S)
+        anchor = "mm" if mode == "center" else "lm"
+        if kind != "2003":  # alte Rahmen: helle Schrift mit dunkler Kante
+            light = min(235, np.percentile(lum, 97) + 10)
+            col = (int(light),) * 3 + (255,)
+            d.text((pos[0] + 1.5 * S, pos[1] + 1.5 * S), text, font=f, fill=(25, 22, 20, 230), anchor=anchor)
+        d.text(pos, text, font=f, fill=col, anchor=anchor)
+    out.alpha_composite(ly.resize((W0, 60), Image.LANCZOS), (0, oy))
+    return out
 
 
 def _tile(tex: Image.Image, w: int, h: int) -> Image.Image:
@@ -824,6 +1007,7 @@ def face_info(card: dict, face: int | None) -> dict:
         "set": card.get("set", ""),
         "collector_number": card.get("collector_number", ""),
         "rarity": card.get("rarity", "common"),
+        "frame": card.get("frame", ""),
         "lang": card.get("lang", "en"),
     }
     # Split-/Abenteuer-/Flip-Karten: ein Bild, mehrere Hälften → Texte zusammenführen
