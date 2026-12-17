@@ -43,7 +43,7 @@ All release files are built from this repository by [GitHub Actions](.github/wor
 ## Quick start
 
 1. **Add cards.** Paste a link or type a card name and press Enter, or use *Import deck…* or *Paste list…*.
-   Set the quantity in the card list.
+   Set the quantity in the card list; 0 removes a card, and ↶ below the list brings it back.
 2. **Add your artwork.** Select a card and drop an image onto it, choose a file, or paste with Ctrl+V. Drag to
    move the image and use the mouse wheel to zoom. The rotation slider is above the card.
 3. **Export.** Check the pages in *PDF preview*, then click **Export PDF**. For single image files, use *Images…*.

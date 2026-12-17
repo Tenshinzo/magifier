@@ -25,9 +25,9 @@ from reportlab.pdfgen import canvas as pdfcanvas
 
 APP_NAME = "Magifier"
 APP_TITLE = "Magifier"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 GITHUB_REPO = "Tenshinzo/magifier"
-USER_AGENT = "Magifier/1.1"
+USER_AGENT = "Magifier/1.2"
 API = "https://api.scryfall.com"
 
 CARD_W_MM = 63.0
@@ -70,7 +70,19 @@ _migrate_old_dir()
 CACHE_DIR = os.path.join(APP_DIR, "cache")
 os.makedirs(CACHE_DIR, exist_ok=True)
 
+def _retrying_adapter() -> requests.adapters.HTTPAdapter:
+    """Abgebrochene Verbindungen (z. B. „Remote end closed connection without response“, wenn der Server eine
+    ruhende Keep-alive-Verbindung schließt) automatisch mit kurzer Pause neu versuchen. HTTP-Statuscodes
+    wie 429 behandeln die Aufrufer selbst."""
+    from urllib3.util.retry import Retry
+    retry = Retry(total=4, connect=4, read=4, other=2, status=0, backoff_factor=0.4,
+                  allowed_methods=None, raise_on_status=False)
+    return requests.adapters.HTTPAdapter(max_retries=retry, pool_maxsize=16)
+
+
 _session = requests.Session()
+_session.mount("https://", _retrying_adapter())
+_session.mount("http://", _retrying_adapter())
 _session.headers.update({"User-Agent": USER_AGENT, "Accept": "application/json;q=0.9,*/*;q=0.8"})
 _api_lock = threading.Lock()
 _last_api_call = 0.0
@@ -99,7 +111,8 @@ def _api_get(url: str, params: dict | None = None) -> dict:
     try:
         r = _session.get(url, params=params, timeout=20)
     except requests.RequestException as e:
-        raise ScryfallError(f"Network error: {e}") from e
+        raise ScryfallError("Could not reach Scryfall, even after several attempts. Please check your internet "
+                            f"connection and try again.\n\nDetails: {e}") from e
     try:
         data = r.json()
     except ValueError:
@@ -1348,6 +1361,31 @@ def _text_get(url: str) -> str:
 _SECTION_HEADS = {"commander": "commander", "commanders": "commander", "companion": "commander",
                   "deck": "main", "mainboard": "main", "main": "main", "sideboard": "side",
                   "maybeboard": "maybe", "maybe": "maybe", "tokens": "token"}
+
+
+def card_list_text(entries: list[CardEntry]) -> tuple[str, int]:
+    """Kartenliste als Text („3 Doomskar (KHM) 9“), wie ihn „Paste list…“, Moxfield, Archidekt und Arena lesen.
+    Gleiche Drucke werden zusammengefasst; Vorder- und Rückseite einer Karte zählen einmal. Eigene Tokens
+    (ohne Set) lassen sich nicht wieder laden und werden gezählt statt ausgegeben."""
+    groups, skipped = {}, 0
+    for e in entries:
+        if e.copies <= 0:
+            continue
+        if not e.set_code:
+            skipped += 1
+            continue
+        g = groups.setdefault((e.board or "main", e.set_code.lower(), e.number), {"names": {}, "first": e.name})
+        g["names"][e.name] = g["names"].get(e.name, 0) + e.copies
+    order = ["commander", "main", "side", "maybe", "token"]
+    out = []
+    for b in sorted({k[0] for k in groups}, key=lambda x: order.index(x) if x in order else 9):
+        if len(groups) and any(k[0] != "main" for k in groups):
+            out.append(("" if not out else "\n") + {"commander": "Commander", "main": "Deck", "side": "Sideboard",
+                                                     "maybe": "Maybeboard", "token": "Tokens"}.get(b, "Deck"))
+        for (bb, sc, num), g in groups.items():
+            if bb == b:
+                out.append(f"{max(g['names'].values())} {g['first']} ({sc.upper()}) {num}".rstrip())
+    return "\n".join(out) + ("\n" if out else ""), skipped
 
 
 def parse_text_lines(lines: list[str], default_board: str = "") -> list[tuple]:

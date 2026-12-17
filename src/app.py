@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import time
 import tempfile
@@ -148,6 +149,8 @@ class App(BaseTk):
         self._ghost_until = 0
         self._render_job = None
         self._undo, self._redo, self._snaps = [], [], {}  # Bildbearbeitung rückgängig/wiederholen
+        self._lundo, self._lredo = [], []  # Kartenliste (Hinzufügen, Löschen, Reihenfolge, Anzahl)
+        self._area = "art"  # zuletzt benutzter Bereich: Strg+Z/Y wirkt dort
         self._busy = 0
         self._ignore_select = False
         self._setting_name = False
@@ -341,6 +344,8 @@ class App(BaseTk):
         f.add_separator()
         f.add_command(label="Import deck from link…", command=self.deck_dialog)
         f.add_command(label="Paste card list…", command=self.bulk_dialog)
+        f.add_command(label="Export card list (.txt)…", command=self.export_card_list)
+        f.add_command(label="Copy card list", command=lambda: self.export_card_list(clipboard=True))
         f.add_separator()
         f.add_command(label="Export PDF…", command=self.export_pdf, accelerator="Ctrl+P")
         f.add_command(label="Export single images…", command=self.export_images_dialog, accelerator="Ctrl+E")
@@ -374,9 +379,10 @@ class App(BaseTk):
         self.bind("<Control-e>", lambda e: self.export_images_dialog())
         self.bind("<Control-v>", self._paste)
         for seq in ("<Control-z>", "<Control-Z>"):
-            self.bind(seq, lambda e: self.undo() or "break")
+            self.bind(seq, lambda e: self._key_step(True))
         for seq in ("<Control-y>", "<Control-Y>", "<Control-Shift-z>", "<Control-Shift-Z>"):
-            self.bind(seq, lambda e: self.redo() or "break")
+            self.bind(seq, lambda e: self._key_step(False))
+        self.bind_all("<ButtonPress>", self._note_area, add="+")
 
     # ================================================================== Aufbau
     def _build_ui(self):
@@ -410,6 +416,7 @@ class App(BaseTk):
 
         # Links: Kartenliste
         left = self._card(body, padding=10)
+        self._left_path = str(left)
         left.pack(side="left", fill="y")
         lh = ttk.Frame(left)
         lh.pack(fill="x")
@@ -447,7 +454,17 @@ class App(BaseTk):
         ttk.Button(lb, text="▼", width=3, command=lambda: self.move(1)).pack(side="left", padx=4)
         ttk.Button(lb, text="Duplicate", command=self.duplicate).pack(side="left")
         ttk.Button(lb, text="Remove", command=self.remove_card).pack(side="left", padx=4)
-        ttk.Button(lb, text="All", command=self.clear_all).pack(side="right")
+        self.w_lundo = ttk.Button(lb, text="↶", width=3, command=self.list_undo)
+        self.w_lundo.pack(side="left")
+        self.w_lredo = ttk.Button(lb, text="↷", width=3, command=self.list_redo)
+        self.w_lredo.pack(side="left", padx=4)
+        Tooltip(self.w_lundo, "Undo a change to the card list, e.g. bring back a removed card (Ctrl+Z after "
+                              "clicking the list)")
+        Tooltip(self.w_lredo, "Redo a change to the card list (Ctrl+Y after clicking the list)")
+        self._list_panel = left
+        w = ttk.Button(lb, text="Clear", command=self.clear_all)
+        w.pack(side="right")
+        Tooltip(w, "Remove all cards from the list (↶ brings them back)")
         tb = ttk.Button(left, text="Generate Token…", command=self.token_dialog)
         # unten verankert (vor der Liste gepackt), damit sie bei kleinem Fenster sichtbar bleiben
         tb.pack(side="bottom", fill="x", pady=(6, 0), before=tf)
@@ -1777,10 +1794,20 @@ class App(BaseTk):
         e = e or self.cur
         if not e:
             return
-        self._snaps.setdefault(id(e), self._state(e))
-        e.copies = max(0, min(99, e.copies + d))
-        self._commit(e)
+        n = max(0, min(99, e.copies + d))
+        if n == e.copies:
+            return
+        self._push_list()
+        if n == 0:  # Anzahl 0 = Karte entfernen (mit Rückgängig wiederherstellbar)
+            i = next(k for k, x in enumerate(self.entries) if x is e)
+            del self.entries[i]
+            sel = self.cur_index if self.cur is not e else min(i, len(self.entries) - 1)
+            self._refresh_list(sel if self.entries else None)
+            self.set_status(f"Removed {e.name} (undo with ↶ below the list).")
+            return
+        e.copies = n
         self._refresh_row(e, thumb=False)
+        self._update_counts()
 
     # ================================================================== Artwork-Aktionen
     def choose_art(self):
@@ -1946,10 +1973,10 @@ class App(BaseTk):
         self.run_bg(job, done, "Detecting image area…")
 
     # ================================================================== Rückgängig / Wiederholen
-    # Einträge auf den Stapeln: ("entry", Karte, Stand) für Bildbearbeitung/Anzahl,
-    # ("list", Kartenliste, Auswahl) für Löschen, Hinzufügen, Duplizieren und Verschieben.
+    # Zwei Stapelpaare: _undo/_redo mit ("entry", Karte, Stand) für die Bildbearbeitung (Knöpfe über der Karte),
+    # _lundo/_lredo mit (Kartenliste, Auswahl, Anzahlen) für die Liste (Knöpfe unter der Liste).
     _UNDO_FIELDS = ("custom_art", "mode", "zoom", "off_x", "off_y", "flip_h", "rotate", "frame_style",
-                    "plate_alpha", "border", "custom_name", "copies", "art_box", "art_windows", "custom_artist",
+                    "plate_alpha", "border", "custom_name", "art_box", "art_windows", "custom_artist",
                     "overlay", "ov_zoom", "ov_x", "ov_y", "ov_flip", "ov_rotate", "ov_alpha", "ov_clip")
 
     def _state(self, e: CardEntry) -> tuple:
@@ -1974,54 +2001,94 @@ class App(BaseTk):
         else:
             self._update_undo_buttons()
 
+    def _list_state(self) -> tuple:
+        return list(self.entries), self.cur_index, {id(x): x.copies for x in self.entries}
+
     def _push_list(self):
-        """Vor einer Änderung der Kartenliste aufrufen."""
+        """Vor einer Änderung der Kartenliste aufrufen (eigener Rückgängig-Stapel)."""
         self._commit()
-        self._push_undo(("list", list(self.entries), self.cur_index))
+        self._lundo.append(self._list_state())
+        del self._lundo[:-200]
+        self._lredo.clear()
+        self._area = "list"
+        self._update_undo_buttons()
+
+    def _list_step(self, src: list, dst: list):
+        self._close_qty()
+        if not src:
+            return
+        lst, idx, copies = src.pop()
+        dst.append(self._list_state())
+        self.entries = list(lst)
+        for x in self.entries:
+            x.copies = copies.get(id(x), x.copies)
+        self._refresh_list(idx if idx is not None and self.entries else (0 if self.entries else None))
+        self._update_counts()
+        self._area = "list"
+        self._update_undo_buttons()
+
+    def list_undo(self):
+        self._list_step(self._lundo, self._lredo)
+
+    def list_redo(self):
+        self._list_step(self._lredo, self._lundo)
+
+    def _note_area(self, ev):
+        """Merkt sich, ob zuletzt in der Kartenliste oder bei Bild/Inspektor geklickt wurde."""
+        w = str(ev.widget)
+        if w.startswith(self._left_path + ".") or w == self._left_path:
+            self._area = "list"
+        elif w.startswith(str(self)) and not w.startswith(".!toplevel") and "toplevel" not in w:
+            self._area = "art"
+
+    def _key_step(self, back: bool):
+        if self._area == "list":
+            self.list_undo() if back else self.list_redo()
+        else:
+            self.undo() if back else self.redo()
+        return "break"
 
     def _clear_undo(self):
         self._undo.clear()
         self._redo.clear()
+        self._lundo.clear()
+        self._lredo.clear()
         self._snaps.clear()
         self._update_undo_buttons()
 
     def _usable(self, item, alive) -> bool:
-        return item[0] == "list" or id(item[1]) in alive
+        return id(item[1]) in alive
 
     def _update_undo_buttons(self):
         if hasattr(self, "w_undo"):
             alive = {id(x) for x in self.entries}
             for btn, stack in ((self.w_undo, self._undo), (self.w_redo, self._redo)):
                 btn.state(["!disabled"] if any(self._usable(i, alive) for i in stack) else ["disabled"])
+        if hasattr(self, "w_lundo"):
+            for btn, stack in ((self.w_lundo, self._lundo), (self.w_lredo, self._lredo)):
+                btn.state(["!disabled"] if stack else ["disabled"])
 
     def _step(self, src: list, dst: list):
         self._commit()  # noch ausstehende Änderung zuerst festhalten
         alive = {id(x) for x in self.entries}
-        while src:
-            item = src.pop()
-            if self._usable(item, alive):
-                break
-        else:
+        # Schritte entfernter Karten bleiben liegen: kommt die Karte über die Liste zurück, gelten sie wieder
+        k = next((k for k in range(len(src) - 1, -1, -1) if self._usable(src[k], alive)), None)
+        if k is None:
             self._update_undo_buttons()
             return
-        if item[0] == "list":
-            _, lst, idx = item
-            dst.append(("list", list(self.entries), self.cur_index))
-            self.entries = list(lst)
-            self._refresh_list(idx if idx is not None and self.entries else (0 if self.entries else None))
-        else:
-            _, e, st = item
-            dst.append(("entry", e, self._state(e)))
-            for f, v in zip(self._UNDO_FIELDS, st):
-                setattr(e, f, v)
-            self._snaps[id(e)] = st
-            if self.cur is not e:
-                self._ignore_select = True
-                self.tree.selection_set(str(id(e)))
-                self.tree.see(str(id(e)))
-                self._ignore_select = False
-            self._refresh_controls()
-            self._refresh_row(e)
+        item = src.pop(k)
+        _, e, st = item
+        dst.append(("entry", e, self._state(e)))
+        for f, v in zip(self._UNDO_FIELDS, st):
+            setattr(e, f, v)
+        self._snaps[id(e)] = st
+        if self.cur is not e:
+            self._ignore_select = True
+            self.tree.selection_set(str(id(e)))
+            self.tree.see(str(id(e)))
+            self._ignore_select = False
+        self._refresh_controls()
+        self._refresh_row(e)
         self._update_undo_buttons()
 
     def undo(self):
@@ -2106,20 +2173,50 @@ class App(BaseTk):
             self.tree.move(st["iid"], "", self.tree.index(target))
             self.tree.see(st["iid"])
 
-    def _row_drop(self, _ev):
+    def _row_drop(self, ev):
         st, self._row_dnd = getattr(self, "_row_dnd", None), None
+        if st and not st["moved"] and self.tree.identify_column(ev.x) == "#0" \
+                and self.tree.identify_row(ev.y) == st["iid"]:
+            self._copy_name(st["iid"])
         if not st or not st["moved"]:
             return
         self.tree.configure(cursor="")
         by_id = {str(id(e)): e for e in self.entries}
         new = [by_id[i] for i in self.tree.get_children() if i in by_id]
         if [id(e) for e in new] == [id(e) for e in self.entries]:
-            self._undo.pop()  # nichts verändert
+            self._lundo.pop()  # nichts verändert
             self._update_undo_buttons()
             return
         self.entries = new
         self.tree.selection_set(st["iid"])
         self._update_counts()
+
+    def export_card_list(self, clipboard=False):
+        """Kartenliste als Text speichern oder kopieren; lässt sich mit „Paste list…“ wieder einlesen."""
+        text, skipped = core.card_list_text(self.entries)
+        if not text:
+            messagebox.showinfo("Export card list", "The card list is empty.")
+            return
+        note = f" {skipped} own token(s) left out (they can't be looked up)." if skipped else ""
+        if clipboard:
+            self.clipboard_clear()
+            self.clipboard_append(text)
+            self.set_status("Card list copied to the clipboard." + note)
+            return
+        name = re.sub(r'[\\/:*?"<>|]+', "_", getattr(self, "session_name", "") or "Card list").strip() or "Card list"
+        path = filedialog.asksaveasfilename(title="Export card list", defaultextension=".txt",
+                                            initialfile=f"{name}.txt", filetypes=[("Text file", "*.txt")])
+        if path:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            self.set_status(f"Card list saved: {os.path.basename(path)}." + note)
+
+    def _copy_name(self, iid):
+        e = next((x for x in self.entries if str(id(x)) == iid), None)
+        if e and e.name:
+            self.clipboard_clear()
+            self.clipboard_append(e.name)
+            self.set_status(f"Copied “{e.name}” to the clipboard.")
 
     def move(self, d):
         i = self.cur_index
@@ -2430,7 +2527,7 @@ class App(BaseTk):
             self._add_entries(added)
             self._busy_off(f"{len(added)} card(s) added." + (f" {len(errors)} errors." if errors else ""))
             if errors:
-                messagebox.showwarning("Not found", "\n".join(errors[:25]))
+                messagebox.showwarning("Could not load" if any("Could not reach" in x for x in errors) else "Not found", "\n".join(errors[:25]))
 
         self.run_bg(job, done, "Loading cards from Scryfall…", determinate=len(parsed) > 1)
 
@@ -2952,6 +3049,11 @@ class App(BaseTk):
             ("p", "Takes a whole deck list as text, one card per line, e.g. “4 Lightning Bolt”. Works with "
                   "exports from MTG Arena, MTGO, MTGGoldfish (“Copy to clipboard”) and most other sites. "
                   "Section lines like “Commander”, “Deck” or “Sideboard” and “SB:” prefixes are recognized."),
+            ("h", "Export card list"),
+            ("p", "File → “Export card list (.txt)…” saves the cards of the session as a deck list, e.g. "
+                  "“3 Doomskar (KHM) 9”; “Copy card list” puts it on the clipboard. Paste it into Moxfield, "
+                  "Archidekt or MTG Arena, or load it again with “Paste list…”. Your artwork is not part of "
+                  "it; for that, use File → “Export as file (.mtgproxy)”."),
             ("h", "Import deck…"),
             ("p", "Same as a deck link in the input field, but with its own dialog. With “Replace current "
                   "list” the list is replaced, otherwise the cards are added. “Include tokens” also adds "
@@ -2959,7 +3061,7 @@ class App(BaseTk):
             ("h", "Change printing…"),
             ("p", "Most cards exist in many printings. Select a card and click “Change printing…” under its "
                   "name to see all printings as pictures (filter by set name, code or year) and pick the one "
-                  "you want as the base. Your artwork, name and settings are kept; Ctrl+Z undoes the change."),
+                  "you want as the base. Your artwork, name and settings are kept; ↶ below the card list undoes the change."),
             ("tip", "Double-faced cards are automatically added as two cards (front and back)."),
         ]),
         ("Card list", "☰", [
@@ -2969,11 +3071,13 @@ class App(BaseTk):
                       ("▲ / ▼", "Move the selected card up or down"),
                       ("Duplicate", "Copy of the card, e.g. for a second artwork"),
                       ("Remove / Del", "Delete the selected card"),
-                      ("All", "Clear the list"),
+                      ("↶ / ↷", "Undo / redo changes to the list, e.g. bring back a removed card"),
+                      ("Clear", "Remove all cards from the list"),
                       ("− 1 +", "Number of copies, at the end of each row: click − or +, or click the number "
-                                "and type it. The + and − keys work too"),
+                                "and type it. The + and − keys work too. 0 removes the card"),
                       ("Generate Token…", "Create your own token: name, colors, type line, power/toughness "
                                           "and rules text. Edit it later with “Edit token…” on the right")]),
+            ("tip", "Click a card's name in the list to copy it to the clipboard."),
             ("tip", "A generated token uses the full-art frame. Drop your own image onto it like on any card."),
         ]),
         ("Your artwork", "🖼", [
@@ -3026,14 +3130,14 @@ class App(BaseTk):
                   "identifiable. Clear the field to restore the original name."),
         ]),
         ("Undo", "↶", [
-            ("p", "Every edit can be undone: moving, zooming, flipping, rotating, setting or removing the image, "
-                  "display mode, frame options, renaming and the image area. A whole drag or zoom gesture "
-                  "counts as one step."),
-            ("p", "Changes to the card list can be undone as well: removed cards (also “All”), added or "
-                  "imported cards, duplicates, order and number of copies."),
-            ("keys", [("Ctrl+Z", "Undo"), ("Ctrl+Y / Ctrl+Shift+Z", "Redo")]),
-            ("p", "There are also “Undo” and “Redo” buttons above the preview. If a step concerns another "
-                  "card, that card is selected automatically."),
+            ("p", "“Undo” and “Redo” above the card undo image edits: moving, zooming, flipping, rotating, "
+                  "setting or removing the image, display mode, frame options, renaming and the image area. "
+                  "A whole drag or zoom gesture counts as one step. If a step concerns another card, that card "
+                  "is selected automatically."),
+            ("p", "↶ and ↷ below the card list undo changes to the list: removed cards (also “All” and "
+                  "quantity 0), added or imported cards, duplicates, order, quantities and changed printings."),
+            ("keys", [("Ctrl+Z", "Undo where you last clicked: in the card list or on the card"),
+                      ("Ctrl+Y / Ctrl+Shift+Z", "Redo, the same way")]),
         ]),
         ("PDF preview", "▤", [
             ("p", "The “Edit | PDF preview” switch above the card shows the printed pages exactly as they will "
@@ -3085,7 +3189,7 @@ class App(BaseTk):
         ]),
         ("Keyboard shortcuts", "⌨", [
             ("keys", [("Ctrl+V", "Paste an image (or link) from the clipboard"),
-                      ("Ctrl+Z / Ctrl+Y", "Undo / Redo"),
+                      ("Ctrl+Z / Ctrl+Y", "Undo / Redo in the card list or on the card, wherever you clicked last"),
                       ("Ctrl+P / Ctrl+E", "Export PDF / single images"),
                       ("Ctrl+N / Ctrl+O / Ctrl+S", "New session / Sessions / Export as file"),
                       ("Arrow keys", "Fine-tune the image (Shift = bigger steps), turn pages in the preview"),

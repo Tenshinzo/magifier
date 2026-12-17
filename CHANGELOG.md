@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.2.1 (2026-12-17)
+
+### Added
+- Click a card name in the list to copy it to the clipboard
+- Separate undo and redo for the card list, so removed cards can be brought back
+- Export the card list as a text deck list (File menu)
+
+### Changed
+- Setting a quantity to 0 removes the card
+- The button that empties the card list is now called Clear
+- Ctrl+Z and Ctrl+Y act on the card list or the card, depending on where you clicked last
+
+### Fixed
+- Card lookups retry automatically when the connection to Scryfall drops
+
 ## 1.2.0 (2026-12-15)
 
 ### Added
