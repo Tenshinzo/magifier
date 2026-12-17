@@ -3,6 +3,7 @@
 ## 1.2.1 (2026-12-17)
 
 ### Added
+- Drag images straight from a web browser onto a card
 - Click a card name in the list to copy it to the clipboard
 - Separate undo and redo for the card list, so removed cards can be brought back
 - Export the card list as a text deck list (File menu)

@@ -955,7 +955,22 @@ class App(BaseTk):
                     self.set_art(imgs[0])
             return ev.action
         text = data.strip()
-        if text:
+        url = core.dropped_image_url(text)
+        if url:  # Bild aus dem Browser
+            if not self.cur:
+                messagebox.showinfo("Artwork", "Select a card on the left first.")
+                return ev.action
+            e = self.cur
+
+            def done(path, err):
+                self._busy_off("")
+                if err:
+                    messagebox.showerror("Image from the web", str(err))
+                elif path and self.cur is e:
+                    self.set_art(path)
+                    self.set_status("Image from the web set.")
+            self.run_bg(lambda: core.download_dropped_image(url), done, "Downloading image…")
+        elif text:
             self._handle_input(text)
         return ev.action
 
@@ -3084,7 +3099,10 @@ class App(BaseTk):
             ("p", "How to put an image on a card:"),
             ("b", ["drag an image file from Explorer directly onto the card,",
                    "click the image area or use “Choose image…” on the right,",
-                   "paste a copied image with Ctrl+V (e.g. from your browser)."]),
+                   "paste a copied image with Ctrl+V (e.g. from your browser),",
+                   "drag an image straight from your web browser onto the card."]),
+            ("tip", "From image searches such as Google, open the result first and drag the large preview: "
+                    "the small thumbnails in the result list are low resolution."),
             ("p", "“Remove” restores the original artwork."),
             ("h", "Artist"),
             ("p", "The name in the “Artist” field replaces the original illustrator at the bottom of the card. "

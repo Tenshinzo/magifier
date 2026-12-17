@@ -1342,6 +1342,76 @@ _DECK_URL_RE = re.compile(r"(moxfield\.com/decks/|archidekt\.com/decks/|tappedou
                           r"mtggoldfish\.com/(?:deck|archetype)/)", re.I)
 
 
+_CARD_SITES = ("scryfall.com", "gatherer.wizards.com")
+_IMG_EXT = (".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tif", ".tiff", ".avif")
+
+
+def dropped_image_url(text: str) -> str | None:
+    """Bild-Link aus Text, den ein Browser beim Hineinziehen liefert (Bildadresse, data:-Bild, HTML mit <img>
+    oder Google-Bilder-Link). None, wenn es nach einer Karte oder einem Deck aussieht."""
+    t = (text or "").strip()
+    if not t:
+        return None
+    if t.startswith("data:image/"):
+        return t.split()[0]
+    m = re.search(r"<img[^>]+src=[\"']([^\"']+)", t, re.I)
+    if m:
+        t = m.group(1).replace("&amp;", "&")
+    t = t.split()[0] if t.split() else ""
+    if not re.match(r"https?://", t, re.I) or is_deck_url(t):
+        return None
+    u = urllib.parse.urlparse(t)
+    q = urllib.parse.parse_qs(u.query)
+    for key in ("imgurl", "mediaurl", "img_url"):  # Google/Bing-Bildersuche: Link auf die Ergebnisseite
+        if q.get(key) and re.match(r"https?://", q[key][0]):
+            return q[key][0]
+    if any(s in u.netloc.lower() for s in _CARD_SITES) and not u.netloc.lower().startswith(("cards.", "c1.", "c2.")):
+        return None  # Kartenlink → als Karte importieren
+    return t
+
+
+def download_dropped_image(url: str) -> str:
+    """Lädt ein aus dem Browser gezogenes Bild in den Ordner „pasted“ und gibt den Pfad zurück. Ist der Link
+    eine Webseite, wird ihr Vorschaubild (og:image) genommen."""
+    import base64
+    d = os.path.join(APP_DIR, "pasted")
+    os.makedirs(d, exist_ok=True)
+    if url.startswith("data:image/"):
+        head, _, payload = url.partition(",")
+        raw = base64.b64decode(payload) if ";base64" in head else urllib.parse.unquote_to_bytes(payload)
+    else:
+        hdr = {"Accept": "image/avif,image/webp,image/png,image/*;q=0.9,text/html;q=0.5,*/*;q=0.3"}
+        raw, seen = b"", set()
+        for _ in range(2):
+            seen.add(url)
+            try:
+                r = _session.get(url, headers=hdr, timeout=30)
+            except requests.RequestException as e:
+                raise ScryfallError(f"The image could not be downloaded: {e}") from e
+            if r.status_code != 200:
+                raise ScryfallError(f"The image could not be downloaded (HTTP {r.status_code}).")
+            if "html" not in r.headers.get("Content-Type", "").lower():
+                raw = r.content
+                break
+            m = re.search(r'<meta[^>]+(?:property|name)=["\'](?:og:image|twitter:image)["\'][^>]+content=["\']([^"\']+)',
+                          r.text, re.I) or re.search(r'<meta[^>]+content=["\']([^"\']+)["\'][^>]+(?:property|name)='
+                                                     r'["\'](?:og:image|twitter:image)["\']', r.text, re.I)
+            if not m or m.group(1) in seen:
+                break
+            url = urllib.parse.urljoin(url, m.group(1).replace("&amp;", "&"))
+    try:
+        im = Image.open(io.BytesIO(raw))
+        im.load()
+    except Exception as e:  # noqa: BLE001
+        raise ScryfallError("This link does not lead to an image. Open the image itself in the browser "
+                            "(right-click → Open image in new tab) and drag it from there.") from e
+    keep_alpha = im.mode in ("RGBA", "LA", "P") and "A" in im.convert("RGBA").getbands()
+    im = im.convert("RGBA" if keep_alpha else "RGB")
+    path = os.path.join(d, f"web_{int(time.time() * 1000)}.png")
+    im.save(path)
+    return path
+
+
 def is_deck_url(text: str) -> bool:
     return bool(_DECK_URL_RE.search(text or ""))
 
