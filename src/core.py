@@ -25,7 +25,7 @@ from reportlab.pdfgen import canvas as pdfcanvas
 
 APP_NAME = "Magifier"
 APP_TITLE = "Magifier"
-APP_VERSION = "1.2.1"
+APP_VERSION = "1.2.2"
 GITHUB_REPO = "Tenshinzo/magifier"
 USER_AGENT = "Magifier/1.2"
 API = "https://api.scryfall.com"
@@ -1840,6 +1840,17 @@ def rename_session(session_id: str, name: str):
     data["name"] = name
     with open(p, "w", encoding="utf-8") as f:
         json.dump(data, f, ensure_ascii=False, indent=1)
+
+
+def duplicate_session(session_id: str) -> str:
+    """Kopie einer Sitzung (mit eigenen Bildkopien) unter neuer ID; gibt die neue ID zurück."""
+    entries, settings, name = load_session(session_id)
+    nid = new_session_id()
+    while os.path.exists(os.path.join(SESSIONS_DIR, nid)):
+        time.sleep(0.002)
+        nid = new_session_id()
+    save_session(nid, f"{name} (copy)", entries, settings)
+    return nid
 
 
 def delete_session(session_id: str):

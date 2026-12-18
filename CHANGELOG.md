@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.2 (2026-12-18)
+
+### Added
+- Duplicate a session in the session manager
+
+### Fixed
+- The Paste card list window keeps its buttons visible at any size, and long lists scroll
+
 ## 1.2.1 (2026-12-17)
 
 ### Added

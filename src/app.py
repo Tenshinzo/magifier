@@ -2566,12 +2566,23 @@ class App(BaseTk):
         ttk.Label(fr, text="One card per line: Scryfall link, name or export format,\n"
                            "e.g. “4 Lightning Bolt”, “1 Sol Ring (C21) 263” or “2x Counterspell”.",
                   style="Muted.TLabel").pack(anchor="w", pady=(4, 10))
-        txt = tk.Text(fr, wrap="none", font=self.F["mono"], bg="#14233a", fg="#e3eaf3",
-                      insertbackground="#ffffff", relief="flat", padx=8, pady=8)
-        txt.pack(fill="both", expand=True)
-        txt.focus_set()
+        # Knöpfe zuerst unten verankern, damit sie bei kleinem Fenster sichtbar bleiben; der Text scrollt
         bf = ttk.Frame(fr)
-        bf.pack(fill="x", pady=(12, 0))
+        bf.pack(fill="x", side="bottom", pady=(12, 0))
+        tf = ttk.Frame(fr)
+        tf.pack(fill="both", expand=True)
+        tf.rowconfigure(0, weight=1)
+        tf.columnconfigure(0, weight=1)
+        txt = tk.Text(tf, wrap="none", font=self.F["mono"], bg="#14233a", fg="#e3eaf3", width=1, height=1,
+                      insertbackground="#ffffff", relief="flat", padx=8, pady=8)
+        ys = ttk.Scrollbar(tf, orient="vertical", command=txt.yview)
+        xs = ttk.Scrollbar(tf, orient="horizontal", command=txt.xview)
+        txt.configure(yscrollcommand=ys.set, xscrollcommand=xs.set)
+        txt.grid(row=0, column=0, sticky="nsew")
+        ys.grid(row=0, column=1, sticky="ns")
+        xs.grid(row=1, column=0, sticky="ew")
+        txt.focus_set()
+        d.minsize(int(360 * self.f), int(260 * self.f))
 
         def ok():
             lines = txt.get("1.0", "end").splitlines()
@@ -2840,13 +2851,31 @@ class App(BaseTk):
             d.destroy()
             self.new_project()
 
+        def do_duplicate():
+            sid = sel()
+            if not sid:
+                return
+            if sid == self.session_id:
+                self._autosave(False)
+            try:
+                nid = core.duplicate_session(sid)
+            except (OSError, ValueError) as e:
+                messagebox.showerror("Duplicate session", f"The session could not be copied:\n{e}", parent=d)
+                return
+            fill()
+            tv.selection_set(nid)
+            tv.see(nid)
+
         tv.bind("<Double-Button-1>", do_open)
         tv.bind("<Return>", do_open)
         ttk.Button(bf, text="Open", style="Accent.TButton", command=do_open).pack(side="right")
         ttk.Button(bf, text="Close", command=d.destroy).pack(side="right", padx=8)
         ttk.Button(bf, text="New session", command=do_new).pack(side="left")
+        ttk.Button(bf, text="Duplicate", command=do_duplicate).pack(side="left", padx=(8, 0))
         ttk.Button(bf, text="Rename…", command=do_rename).pack(side="left", padx=8)
         ttk.Button(bf, text="Delete", command=do_delete).pack(side="left")
+        d.update_idletasks()
+        d.minsize(bf.winfo_reqwidth() + int(40 * self.f), int(300 * self.f))  # alle Knöpfe bleiben sichtbar
         fill()
 
     @staticmethod
@@ -3198,7 +3227,7 @@ class App(BaseTk):
         ("Sessions & files", "💾", [
             ("p", "Everything is saved automatically, including your images. The last session opens on start."),
             ("keys", [("Ctrl+N", "New session (the old one stays saved)"),
-                      ("Ctrl+O", "Sessions: open, rename, delete"),
+                      ("Ctrl+O", "Sessions: open, duplicate, rename, delete"),
                       ("Ctrl+S", "Export as .mtgproxy file (to share or back up, including images)"),
                       ("Open file", "Load a .mtgproxy file as a new session")]),
             ("h", "View"),
