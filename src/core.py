@@ -25,7 +25,7 @@ from reportlab.pdfgen import canvas as pdfcanvas
 
 APP_NAME = "Magifier"
 APP_TITLE = "Magifier"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.2.3"
 GITHUB_REPO = "Tenshinzo/magifier"
 USER_AGENT = "Magifier/1.2"
 API = "https://api.scryfall.com"
@@ -1077,8 +1077,10 @@ def card_back_image(path: str) -> Image.Image:
     return img.crop((l, t, l + tw, t + th))
 
 
-def cut_segments(plan: dict, n: int, marks: bool, lines: bool):
-    """Schnittmarken am Rand (schwarz) und Schnittlinien quer über die Karten, als Strecken in mm (y von oben)."""
+def cut_segments(plan: dict, n: int, marks: bool, lines):
+    """Schnittmarken bis zum Blattrand (schwarz) und Schnittlinien über die Karten, als Strecken in mm (y von oben).
+    lines: False = keine, True = quer über die Seite, Zahl > 0 = nur an den Kartenecken, so viele mm in die
+    Karte hinein (plus Beschnitt nach außen); beim Abrunden der Ecken fallen sie mit weg."""
     cols, cw, ch, gap, bleed = plan["cols"], plan["cw"], plan["ch"], plan["gap"], plan["bleed"]
     x0, y0, pw, ph = plan["x0"], plan["y0"], plan["pw"], plan["ph"]
     used_rows, used_cols = (n + cols - 1) // cols, min(cols, n)
@@ -1094,8 +1096,8 @@ def cut_segments(plan: dict, n: int, marks: bool, lines: bool):
         ys.update({round(top, 4), round(top + CARD_H_MM, 4)})
     mk, ln = [], []
     if marks:
-        tl, bl = min(6.0, gt - 0.5), min(6.0, ph - gb - 0.5)
-        ll, rl = min(6.0, gl - 0.5), min(6.0, pw - gr - 0.5)
+        tl, bl = gt - 0.5, ph - gb - 0.5  # bis zum Blattrand
+        ll, rl = gl - 0.5, pw - gr - 0.5
         for x in sorted(xs):
             if tl > 0.5:
                 mk.append((x, gt - 0.5 - tl, x, gt - 0.5))
@@ -1106,7 +1108,17 @@ def cut_segments(plan: dict, n: int, marks: bool, lines: bool):
                 mk.append((gl - 0.5 - ll, y, gl - 0.5, y))
             if rl > 0.5:
                 mk.append((gr + 0.5, y, gr + 0.5 + rl, y))
-    if lines:  # nur so weit, wie Karten liegen (letzte Reihe kann kürzer sein)
+    if lines and not isinstance(lines, bool):  # nur an den Ecken jeder Karte
+        L = min(float(lines), CARD_W_MM / 2)
+        for i in range(n):
+            left = x0 + (i % cols) * (cw + gap) + bleed
+            top = y0 + (i // cols) * (ch + gap) + bleed
+            r, b = left + CARD_W_MM, top + CARD_H_MM
+            for y in (top, b):
+                ln += [(left - bleed, y, left + L, y), (r - L, y, r + bleed, y)]
+            for x in (left, r):
+                ln += [(x, top - bleed, x, top + L), (x, b - L, x, b + bleed)]
+    elif lines:  # nur so weit, wie Karten liegen (letzte Reihe kann kürzer sein)
         for row in range(used_rows):
             cnt = min(cols, n - row * cols)
             right = x0 + cnt * cw + (cnt - 1) * gap

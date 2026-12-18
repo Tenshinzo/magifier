@@ -582,6 +582,8 @@ class App(BaseTk):
         self.cutlines = tk.BooleanVar(value=False)
         self.cutcolor = tk.StringVar(value="#ffffff")
         self.cutstyle = tk.StringVar(value="dashed")
+        self.cutcorners = tk.BooleanVar(value=False)
+        self.cornerlen = tk.DoubleVar(value=2.0)
 
         def page_w(p):
             cb = ttk.Combobox(p, textvariable=self.page, values=list(core.PAGE_SIZES), width=7, state="readonly")
@@ -609,7 +611,7 @@ class App(BaseTk):
         opt.pack(side="left")
         w = ttk.Checkbutton(opt, text="Crop marks", variable=self.cutmarks, command=self._export_opts_changed)
         w.pack(anchor="w")
-        Tooltip(w, "Short black lines at the page edge that show where to cut. "
+        Tooltip(w, "Black lines from the card edges to the edge of the paper that show where to cut. "
                    "They are outside the cards and are not visible after cutting.")
         w = ttk.Checkbutton(opt, text="Lossless", variable=self.lossless)
         w.pack(anchor="w")
@@ -648,6 +650,21 @@ class App(BaseTk):
         self.w_cutstyle.pack(side="left")
         self.w_cutstyle.bind("<<ComboboxSelected>>", lambda e: self._cutstyle_changed())
         Tooltip(self.w_cutstyle, "Line style of the cut lines: solid, dashed or dotted.")
+        row = ttk.Frame(opt2)
+        row.pack(anchor="w", pady=(2, 0))
+        w = ttk.Checkbutton(row, text="Corners only", variable=self.cutcorners, command=self._corners_changed)
+        w.pack(side="left")
+        tip = ("Draws the cut lines only at the corners of each card, this many mm into the card. If you round "
+               "the corners with a corner punch afterwards, the lines are cut away with them. Choose a bit less "
+               "than the radius of your punch, e.g. 2 to 2.8 mm for a 3 mm punch.")
+        Tooltip(w, tip)
+        sp = ttk.Spinbox(row, from_=0.5, to=20, increment=0.1, width=5, textvariable=self.cornerlen,
+                         command=self._corners_changed)
+        sp.pack(side="left", padx=(6, 3))
+        sp.bind("<FocusOut>", lambda e: self._corners_changed())
+        sp.bind("<Return>", lambda e: self._corners_changed())
+        Tooltip(sp, tip)
+        ttk.Label(row, text="mm", style="Muted.TLabel").pack(side="left")
 
         ex = ttk.Frame(foot)
         ex.pack(side="right", before=foot_title)
@@ -1283,6 +1300,11 @@ class App(BaseTk):
             if not self.cutlines.get():
                 self.cutlines.set(True)
             self._export_opts_changed()
+
+    def _corners_changed(self):
+        if self.cutcorners.get() and not self.cutlines.get():
+            self.cutlines.set(True)
+        self._export_opts_changed()
 
     def _cutstyle_changed(self):
         label = self.w_cutstyle.get()
@@ -2687,7 +2709,9 @@ class App(BaseTk):
     def _settings(self):
         return {"page": self.page.get(), "bleed": self._f(self.bleed, 1.0), "gap": self._f(self.gap, 0.0),
                 "cutmarks": bool(self.cutmarks.get()), "lossless": bool(self.lossless.get()),
-                "cutlines": bool(self.cutlines.get()), "cutcolor": self.cutcolor.get(),
+                "cutlines": (max(0.5, self._f(self.cornerlen, 2.0)) if self.cutcorners.get() else True)
+                if self.cutlines.get() else False, "cutcolor": self.cutcolor.get(),
+                "cutcorners": bool(self.cutcorners.get()), "cornerlen": self._f(self.cornerlen, 2.0),
                 "cutstyle": self.cutstyle.get(), "duplex": bool(self.duplex.get()),
                 "back_image": self.back_image.get()}
 
@@ -2897,7 +2921,9 @@ class App(BaseTk):
         self.gap.set(s.get("gap", 0.0))
         self.cutmarks.set(s.get("cutmarks", True))
         self.lossless.set(s.get("lossless", False))
-        self.cutlines.set(s.get("cutlines", False))
+        self.cutlines.set(bool(s.get("cutlines", False)))
+        self.cutcorners.set(bool(s.get("cutcorners", False)))
+        self.cornerlen.set(float(s.get("cornerlen", 2.0)))
         self.cutcolor.set(s.get("cutcolor", "#ffffff"))
         self.w_cutcolor.configure(bg=self.cutcolor.get())
         self.cutstyle.set(s.get("cutstyle", "dashed") if s.get("cutstyle") in core.CUT_STYLES else "dashed")
@@ -3198,7 +3224,9 @@ class App(BaseTk):
                                 "remain after cutting. Home printing: 1 mm, print services (e.g. "
                                 "MakePlayingCards): 3 mm"),
                       ("Spacing", "Gap between the cards. At 0 mm one cut separates two cards"),
-                      ("Crop marks", "Short black lines at the page edge that show where to cut"),
+                      ("Crop marks", "Black lines from the cards to the edge of the paper that show where to cut"),
+                      ("Corners only", "Cut lines only at the card corners, e.g. 2 to 2.8 mm for a 3 mm corner punch: "
+                                       "rounding the corners removes them"),
                       ("Cut lines", "Lines across the whole page, also over the images. Color "
                                     "(click the swatch) and line style are up to you"),
                       ("Lossless", "PNG instead of JPEG: slightly sharper, but a much bigger file"),

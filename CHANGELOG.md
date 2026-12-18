@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.2.3 (2026-12-18)
+
+### Added
+- Cut lines can be limited to the card corners, with an adjustable length (for rounding the corners afterwards)
+
+### Changed
+- Crop marks reach to the edge of the paper
+
 ## 1.2.2 (2026-12-18)
 
 ### Added
