@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.2.4 (2026-12-20)
+
+### Fixed
+- Full-art versions of double-faced cards show the same markings as the printed card: the symbol for front and back next to the name, the tab with the other side of modal double-faced cards, and the back power/toughness of transforming cards
+
 ## 1.2.3 (2026-12-18)
 
 ### Added

@@ -578,7 +578,8 @@ def build_overlay(info: dict, style: str = "dark", alpha: int = 170, border: boo
     has_text = bool(oracle.strip() or flavor.strip())
     has_pt = info.get("power") is not None and info.get("toughness") is not None
     corner = info.get("loyalty") or info.get("defense")
-    tb_h = max(min_h, th + 2 * pad + (20 if (has_pt or corner) else 0)) if has_text else 0
+    hint = info.get("mdfc_hint") or info.get("back_pt")  # Platz für den Hinweis auf die andere Seite
+    tb_h = max(min_h, th + 2 * pad + (20 if (has_pt or corner or hint) else 0)) if has_text else 0
     tb_top = tb_bottom - tb_h
     if has_text:
         ornate_plate(out, (M + 8, tb_top, W - M - 8, tb_bottom), box_top, box_bot, alpha, rim=rim, r=12, p=0,
@@ -607,8 +608,13 @@ def build_overlay(info: dict, style: str = "dark", alpha: int = 170, border: boo
 
     # Name + Manakosten
     cy = (tbox[1] + tbox[3]) / 2
-    nf = fit_text(display, "title", 36, tbox[2] - tbox[0] - 56 - cost_w, min_size=10)
-    _shadow_text(draw, (tbox[0] + 26, cy + 1), display, nf, bar_txt, "lm", dark_bar_text)
+    icon_w = 0
+    if info.get("dfc_icon"):  # Symbol links im Titel: Art der doppelseitigen Karte und Vorder-/Rückseite
+        draw_dfc_icon(out, info["dfc_icon"], tbox[0] + 40, cy, 40, bar_bot, bar_txt)
+        draw = ImageDraw.Draw(out)
+        icon_w = 42
+    nf = fit_text(display, "title", 36, tbox[2] - tbox[0] - 56 - cost_w - icon_w, min_size=10)
+    _shadow_text(draw, (tbox[0] + 26 + icon_w, cy + 1), display, nf, bar_txt, "lm", dark_bar_text)
     x = tbox[2] - 18 - sym_d / 2
     for s in reversed(cost):
         draw_symbol(out, s, x, cy, sym_d, shadow=True)
@@ -638,6 +644,17 @@ def build_overlay(info: dict, style: str = "dark", alpha: int = 170, border: boo
     if pbox:
         _shadow_text(draw, ((pbox[0] + pbox[2]) / 2, (pbox[1] + pbox[3]) / 2 + 1), pt_text,
                      font("title", 36), bar_txt, "mm", dark_bar_text)
+
+    # Doppelseitige Karten: Hinweis auf die andere Seite (wie auf dem Original unten)
+    if info.get("back_pt"):
+        grey = (150, 150, 150, 255) if dark else (110, 110, 110, 255)
+        bx = (pbox[0] + pbox[2]) / 2 if pbox else W - M - 8 - 70
+        by = (pbox[1] - 4) if pbox else (tb_bottom - 14)
+        draw.text((bx, by), info["back_pt"], font=font("title", 26), fill=grey, anchor="mb")
+    if info.get("mdfc_hint"):
+        hint_y = tb_bottom if has_text else ty_bottom
+        draw_mdfc_hint(out, info["mdfc_hint"], M + 2, hint_y, bar_top, bar_bot, bar_txt, rim)
+        draw = ImageDraw.Draw(out)
 
     # Schwarzer Rand mit abgerundeter Innenkante
     if border:
@@ -1023,4 +1040,115 @@ def face_info(card: dict, face: int | None) -> dict:
         info["oracle_text"] = "\n".join(p for p in parts if p)
         info["power"], info["toughness"] = first.get("power"), first.get("toughness")
         info["colors"] = card.get("colors") or first.get("colors") or []
+    info.update(dfc_hints(card, face))
     return info
+
+
+def dfc_hints(card: dict, face: int | None) -> dict:
+    """Hinweise auf die andere Seite doppelseitiger Karten, wie sie unten auf der Karte stehen:
+    modal (MDFC): Lasche unten links mit Typ und Kosten/Manafähigkeit der anderen Seite;
+    transformierend: Stärke/Widerstand der Rückseite klein über dem Stärkefeld der Vorderseite."""
+    faces = card.get("card_faces") or []
+    out = {"dfc_checked": 2, "mdfc_hint": None, "back_pt": None, "dfc_icon": None}
+    if face is None or len(faces) < 2 or face > 1:
+        return out
+    other = faces[1 - face]
+    layout = card.get("layout", "")
+    fx = set(card.get("frame_effects") or [])
+    if layout == "modal_dfc":
+        out["dfc_icon"] = "mdfc_front" if face == 0 else "mdfc_back"
+    elif layout == "transform":
+        if "waxingandwaningmoondfc" in fx:
+            out["dfc_icon"] = "full_moon" if face == 0 else "moon"
+        elif fx & {"sunmoondfc", "mooneldrazidfc", "compasslanddfc", "originpwdfc"}:
+            out["dfc_icon"] = "sun" if face == 0 else "moon"  # klassische Transform-Markierung
+        else:  # neuere Transform-Karten: Dreieck im Kreis
+            out["dfc_icon"] = "tri_up" if face == 0 else "tri_down"
+    if layout == "modal_dfc":
+        tl = other.get("type_line") or ""
+        main, _, sub = tl.partition(" — ")
+        kind = sub.strip() or (main.split()[-1] if main.split() else "")  # wie auf der Karte: Untertyp zuerst
+        detail = other.get("mana_cost") or ""
+        if not detail and "Land" in main:
+            m = re.search(r"\{T\}: Add [^\n.]*\.", other.get("oracle_text") or "")
+            detail = m.group(0) if m else ""
+        out["mdfc_hint"] = {"up": face == 0, "type": kind, "detail": detail}
+    elif layout == "transform" and face == 0 and other.get("power") is not None:
+        out["back_pt"] = f"{other.get('power')}/{other.get('toughness')}"
+    return out
+
+
+def draw_dfc_icon(img: Image.Image, kind: str, cx: float, cy: float, d: float, bg, fg):
+    """Symbol links im Titel doppelseitiger Karten: Tropfen mit ▲ bzw. ▲▼ (modal), Sonne/Mond (Transform)."""
+    k = 4
+    s = int(d * k)
+    lay = Image.new("RGBA", (s + 4 * k, s + 4 * k), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(lay)
+    o = 2 * k
+    r = s / 2
+    c = (o + r, o + r)
+    fgc = tuple(fg[:3]) + (255,)
+    bgc = tuple(int(v) for v in bg[:3]) + (255,)
+    if kind.startswith("mdfc"):  # Tropfen mit Spitze nach links
+        dr.polygon([(o - k, c[1]), (c[0] - r * 0.5, c[1] - r * 0.87), (c[0] - r * 0.5, c[1] + r * 0.87)], fill=fgc)
+    dr.ellipse((o, o, o + s, o + s), fill=fgc)
+    w = 2.6 * k
+    if kind.startswith("mdfc"):
+        dr.polygon([(o - k + w * 1.6, c[1]), (c[0] - r * 0.45, c[1] - r * 0.87 + w), (c[0] - r * 0.45, c[1] + r * 0.87 - w)],
+                   fill=bgc)
+    dr.ellipse((o + w, o + w, o + s - w, o + s - w), fill=bgc)
+    t = r * 0.42
+    if kind == "mdfc_front" or kind == "tri_up":
+        dr.polygon([(c[0] - t, c[1] + t * 0.75), (c[0] + t, c[1] + t * 0.75), (c[0], c[1] - t * 0.95)], fill=fgc)
+    elif kind == "tri_down":
+        dr.polygon([(c[0] - t, c[1] - t * 0.75), (c[0] + t, c[1] - t * 0.75), (c[0], c[1] + t * 0.95)], fill=fgc)
+    elif kind == "mdfc_back":
+        u = t * 0.72
+        a, b = c[0] - u * 1.05, c[0] + u * 1.05
+        dr.polygon([(a - u, c[1] + u * 0.7), (a + u * 0.9, c[1] + u * 0.7), (a, c[1] - u * 0.9)], fill=fgc)
+        dr.polygon([(b - u * 0.9, c[1] - u * 0.7), (b + u, c[1] - u * 0.7), (b, c[1] + u * 0.9)], fill=fgc)
+    elif kind == "sun":
+        import math
+        rr = r * 0.34
+        for i in range(12):
+            ang = i * math.pi / 6
+            x1, y1 = c[0] + math.cos(ang) * rr * 1.25, c[1] + math.sin(ang) * rr * 1.25
+            x2, y2 = c[0] + math.cos(ang) * rr * 1.75, c[1] + math.sin(ang) * rr * 1.75
+            dr.line((x1, y1, x2, y2), fill=fgc, width=int(1.6 * k))
+        dr.ellipse((c[0] - rr, c[1] - rr, c[0] + rr, c[1] + rr), fill=fgc)
+    elif kind in ("moon", "full_moon"):
+        rr = r * 0.55
+        dr.ellipse((c[0] - rr, c[1] - rr, c[0] + rr, c[1] + rr), fill=fgc)
+        if kind == "moon":
+            off = rr * 0.55
+            dr.ellipse((c[0] - rr + off, c[1] - rr - off * 0.3, c[0] + rr + off, c[1] + rr - off * 0.3), fill=bgc)
+    lay = lay.resize((lay.width // k, lay.height // k), Image.LANCZOS)
+    _paste_at(img, lay, int(cx - lay.width / 2), int(cy - lay.height / 2))
+
+
+def draw_mdfc_hint(img: Image.Image, hint: dict, x: float, y_bottom: float, tab_top, tab_bot, txt, rim):
+    """Lasche wie bei modalen doppelseitigen Karten: Dreieck, Typ und Kosten der anderen Seite."""
+    sf = font("sansbold", 22)
+    parts = [p for p in re.split(r"(\{[^}]+\})", hint.get("detail") or "") if p]
+    d = 23
+    w = 36 + sf.getlength(hint.get("type", "")) + 14
+    for p in parts:
+        w += d + 2 if p.startswith("{") else sf.getlength(p)
+    h = 34
+    box = (x, y_bottom - h / 2, x + w + 12, y_bottom + h / 2)
+    ornate_plate(img, box, tab_top, tab_bot, 255, rim=rim, r=8, p=0, rim_w=2, gloss=False, shadow=False)
+    draw = ImageDraw.Draw(img)
+    cy = (box[1] + box[3]) / 2
+    ax = box[0] + 18
+    tri = [(ax - 7, cy), (ax + 6, cy - 8), (ax + 6, cy + 8)]  # zeigt nach links, wie auf dem Original
+    draw.polygon(tri, fill=txt)
+    cx = box[0] + 34
+    draw.text((cx, cy), hint.get("type", ""), font=sf, fill=txt, anchor="lm")
+    cx += sf.getlength(hint.get("type", "")) + 14
+    for p in parts:
+        if p.startswith("{"):
+            draw_symbol(img, p[1:-1], cx + d / 2, cy, d)
+            cx += d + 2
+        else:
+            draw.text((cx, cy), p, font=sf, fill=txt, anchor="lm")
+            cx += sf.getlength(p)

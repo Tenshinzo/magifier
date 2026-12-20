@@ -25,7 +25,7 @@ from reportlab.pdfgen import canvas as pdfcanvas
 
 APP_NAME = "Magifier"
 APP_TITLE = "Magifier"
-APP_VERSION = "1.2.3"
+APP_VERSION = "1.2.4"
 GITHUB_REPO = "Tenshinzo/magifier"
 USER_AGENT = "Magifier/1.2"
 API = "https://api.scryfall.com"
@@ -1877,6 +1877,15 @@ def ensure_card_images(entries: list[CardEntry]):
             if not os.path.exists(e.image_path):
                 e.image_path = token_base(e.info)
             continue
+        if e.mode == "frame" and (e.info.get("dfc_checked") or 0) < 2 and e.set_code and e.number:
+            try:  # ältere Sitzungen: Hinweise auf die andere Seite doppelseitiger Karten nachladen
+                card = resolve_card(f"https://scryfall.com/card/{e.set_code}/{e.number}")
+                faces = card.get("card_faces") or []
+                idx = next((i for i, f in enumerate(faces) if f.get("name") == e.name), e.info.get("face_index"))
+                e.info.update(frame.dfc_hints(card, idx if faces else None))
+                e._base_cache = None
+            except Exception:  # noqa: BLE001
+                pass
         if not os.path.exists(e.image_path):
             card = resolve_card(f"https://scryfall.com/card/{e.set_code}/{e.number}")
             faces = card_faces(card)
